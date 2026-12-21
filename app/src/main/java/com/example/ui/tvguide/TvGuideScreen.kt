@@ -163,7 +163,8 @@ fun TvGuideScreen(
             onToggleSearch = { showSearchBar = !showSearchBar },
             onPlayLive = onPlayLive,
             onPlayCatchup = onPlayCatchup,
-            onAddToMultiview = onAddToMultiview
+            onAddToMultiview = onAddToMultiview,
+            onNavigateToPlaylists = onNavigateToPlaylists
         )
 
         AnimatedVisibility(visible = showSearchBar) {
@@ -573,7 +574,8 @@ private fun TiviMateGuideHeader(
     onToggleSearch: () -> Unit,
     onPlayLive: (ChannelEntity, String) -> Unit,
     onPlayCatchup: (ChannelEntity, EpgProgramEntity) -> Unit,
-    onAddToMultiview: (ChannelEntity) -> Unit
+    onAddToMultiview: (ChannelEntity) -> Unit,
+    onNavigateToPlaylists: () -> Unit
 ) {
     val headerBrush = Brush.horizontalGradient(
         colors = listOf(
@@ -617,6 +619,16 @@ private fun TiviMateGuideHeader(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onNavigateToPlaylists,
+                    modifier = Modifier.testTag("tv_guide_playlists_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlaylistPlay,
+                        contentDescription = stringResource(R.string.nav_playlists),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
                 IconButton(
                     onClick = onToggleSearch,
                     modifier = Modifier.testTag("tv_guide_search_toggle")

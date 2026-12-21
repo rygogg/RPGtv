@@ -46,7 +46,7 @@ data class AppSettings(
     val sportsModePopups: Boolean = true,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
     val extraBufferMinutes: Int = 30,
-    val customUserAgent: String = "TiviDeck/1.0 (Android; IPTV)"
+    val customUserAgent: String = "RPGtv/1.0 (Android; IPTV)"
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -76,7 +76,7 @@ class SettingsDataStore(private val context: Context) {
             sportsModePopups = prefs[Keys.SPORTS_POPUPS] ?: true,
             aspectRatioMode = AspectRatioMode.fromId(prefs[Keys.ASPECT_RATIO] ?: AspectRatioMode.FIT.id),
             extraBufferMinutes = prefs[Keys.EXTRA_BUFFER] ?: 30,
-            customUserAgent = prefs[Keys.USER_AGENT] ?: "TiviDeck/1.0 (Android; IPTV)"
+            customUserAgent = prefs[Keys.USER_AGENT] ?: "RPGtv/1.0 (Android; IPTV)"
         )
     }
 
@@ -121,6 +121,6 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setCustomUserAgent(ua: String) {
-        context.tiviDeckPrefs.edit { it[Keys.USER_AGENT] = ua.ifBlank { "TiviDeck/1.0 (Android; IPTV)" } }
+        context.tiviDeckPrefs.edit { it[Keys.USER_AGENT] = ua.ifBlank { "RPGtv/1.0 (Android; IPTV)" } }
     }
 }

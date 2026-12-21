@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GridView
@@ -113,7 +114,7 @@ fun VideoPlayerOverlay(
     liveScoreAlert: LiveScoreAlert?,
     activeMatchCentre: MatchCentreDetail?,
     isLoadingMatchCentre: Boolean,
-    onClose: () -> Unit,
+    onClose: (Float) -> Unit,
     onChannelPrev: () -> Unit,
     onChannelNext: () -> Unit,
     onToggleFavorite: (ChannelEntity) -> Unit,
@@ -124,7 +125,10 @@ fun VideoPlayerOverlay(
     onWatchChannel: (ChannelEntity, SportEvent) -> Unit,
     onScheduleSingleMatch: (SportEvent) -> Unit,
     onScheduleAllTeamMatches: (SportEvent, String) -> Unit,
-    onDismissScoreAlert: () -> Unit
+    onDismissScoreAlert: () -> Unit,
+    onTraktScrobbleNow: (String, Float) -> Unit,
+    onTraktPause: (Float) -> Unit,
+    isTraktScrobbling: Boolean = false
 ) {
     val context = LocalContext.current
     var showControls by remember { mutableStateOf(true) }
@@ -133,20 +137,26 @@ fun VideoPlayerOverlay(
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
 
-    BackHandler {
-        if (activeMatchCentre != null) {
-            onCloseMatchCentre()
-        } else {
-            onClose()
-        }
-    }
-
     val exoPlayer = remember(context) {
         val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
             .setUserAgent(settings.customUserAgent)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
+    }
+
+    fun currentProgressPct(): Float {
+        val dur = exoPlayer.duration
+        if (dur <= 0L) return 50f
+        return ((exoPlayer.currentPosition.toFloat() / dur.toFloat()) * 100f).coerceIn(0f, 100f)
+    }
+
+    BackHandler {
+        if (activeMatchCentre != null) {
+            onCloseMatchCentre()
+        } else {
+            onClose(currentProgressPct())
+        }
     }
 
     LaunchedEffect(session.streamUrl) {
@@ -165,6 +175,9 @@ fun VideoPlayerOverlay(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing) {
+                    onTraktPause(currentProgressPct())
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -357,7 +370,7 @@ fun VideoPlayerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("player_back_btn")) {
+                    IconButton(onClick = { onClose(currentProgressPct()) }, modifier = Modifier.testTag("player_back_btn")) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back),
@@ -435,6 +448,17 @@ fun VideoPlayerOverlay(
                                 tint = if (activeMatchCentre != null) MaterialTheme.colorScheme.primary else Color.White
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = { onTraktScrobbleNow(session.programTitle, currentProgressPct()) },
+                        modifier = Modifier.testTag("player_trakt_scrobble_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BookmarkAdded,
+                            contentDescription = "Scrobble to Trakt",
+                            tint = if (isTraktScrobbling) LiveCrimson else Color.White
+                        )
                     }
 
                     IconButton(

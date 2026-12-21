@@ -20,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,6 +69,7 @@ fun SettingsScreen(
     onSelectAspectRatio: (AspectRatioMode) -> Unit,
     onChangeExtraBuffer: (Int) -> Unit,
     onDeleteRecording: (Long) -> Unit,
+    onOpenPlaylists: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dateFmt = remember { SimpleDateFormat("EEE, MMM d • h:mm a", Locale.US) }
@@ -80,13 +83,20 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("APPEARANCE, EPG & SPORTS SETTINGS", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Customize TiviMate TV Guide density, accent color, playback defaults, spoiler shield, and recording rules.",
+                    text = "Customize TV Guide density, accent color, playback defaults, spoiler shield, playlists, and recording rules.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Button(
+                    onClick = onOpenPlaylists,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_open_playlists_btn")
+                ) {
+                    Icon(Icons.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Manage Playlists & XMLTV EPG Sources")
+                }
             }
         }
 

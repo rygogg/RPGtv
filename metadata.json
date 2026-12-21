@@ -1,5 +1,5 @@
 {
-  "name": "TiviDeck",
+  "name": "RPGtv",
   "description": "IPTV player combining a TiviMate-style EPG guide, Multiview, and catch-up playback with an IPTV Deck-style Sports Hub, Match Centre, and playlist channel matching.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

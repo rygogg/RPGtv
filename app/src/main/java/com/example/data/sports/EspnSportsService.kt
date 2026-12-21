@@ -87,7 +87,7 @@ class EspnSportsService(private val httpClient: OkHttpClient) {
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
-                .header("User-Agent", "Mozilla/5.0 (Android; TiviDeck)")
+                .header("User-Agent", "Mozilla/5.0 (Android; RPGtv)")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null

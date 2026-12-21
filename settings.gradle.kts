@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "TiviDeck"
+rootProject.name = "RPGtv"
 
 include(":app")

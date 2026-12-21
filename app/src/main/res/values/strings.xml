@@ -1,11 +1,11 @@
 <resources>
-    <string name="app_name">TiviDeck</string>
+    <string name="app_name">RPGtv</string>
     <string name="nav_tv_guide">TV Guide</string>
     <string name="nav_sports_hub">Sports Hub</string>
     <string name="nav_multiview">Multiview</string>
     <string name="nav_playlists">Playlists</string>
     <string name="nav_settings">Settings</string>
-    <string name="cd_app_logo">TiviDeck logo</string>
+    <string name="cd_app_logo">RPGtv logo</string>
     <string name="cd_channel_logo">Channel logo</string>
     <string name="cd_team_logo">Team crest</string>
     <string name="cd_favorite_toggle">Toggle favorite</string>

@@ -23,7 +23,10 @@ import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportCategory
 import com.example.data.sports.SportEvent
 import com.example.data.sports.SportsCatalog
+import com.example.data.trakt.TraktApiClient
+import com.example.data.trakt.TraktTokenStore
 import com.example.ui.theme.AccentPreset
+import com.example.ui.trakt.TraktController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +92,17 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     private val db = TiviDeckDatabase.getInstance(application)
     private val settingsStore = SettingsDataStore(application)
     val repository = TiviDeckRepository(db, settingsStore)
+
+    private val traktTokenStore = TraktTokenStore(application)
+    private val traktApiClient = TraktApiClient(repository.httpClient, traktTokenStore)
+    val trakt: TraktController by lazy {
+        TraktController(
+            scope = viewModelScope,
+            api = traktApiClient,
+            tokenStore = traktTokenStore,
+            onStatus = { _statusMessage.value = it }
+        )
+    }
 
     val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(
         viewModelScope,
@@ -321,14 +335,16 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     fun playLiveChannel(channel: ChannelEntity, programTitle: String = "", associatedEvent: SportEvent? = null) {
         viewModelScope.launch { repository.markChannelWatched(channel.id) }
+        val resolvedTitle = programTitle.ifBlank { channel.name }
         _activePlayback.value = PlaybackSession(
             channel = channel,
             streamUrl = channel.streamUrl,
-            programTitle = programTitle.ifBlank { channel.name },
+            programTitle = resolvedTitle,
             programSubtitle = "${channel.groupTitle} • ${channel.qualityTag}",
             isCatchup = false,
             associatedEvent = associatedEvent
         )
+        trakt.onPlaybackStarted(resolvedTitle)
     }
 
     fun playCatchupProgram(channel: ChannelEntity, program: EpgProgramEntity) {
@@ -342,9 +358,11 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             isCatchup = true,
             associatedEvent = null
         )
+        trakt.onPlaybackStarted(program.title)
     }
 
-    fun closePlayer() {
+    fun closePlayer(progressPercent: Float = 0f) {
+        trakt.onPlaybackStopped(progressPercent)
         _activePlayback.value = null
     }
 

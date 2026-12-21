@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsScore
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsScore
@@ -26,7 +28,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -51,28 +52,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.sports.EventPhase
+import com.example.data.trakt.TraktSession
 import com.example.ui.multiview.MultiviewScreen
 import com.example.ui.player.VideoPlayerOverlay
 import com.example.ui.playlists.PlaylistManagerScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.sports.MatchCentreContent
 import com.example.ui.sports.SportsHubScreen
+import com.example.ui.splash.RpgtvSplashOverlay
 import com.example.ui.theme.BroadcastNavy
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.TiviDeckTheme
+import com.example.ui.trakt.TraktHubScreen
+import com.example.ui.trakt.TraktUiState
 import com.example.ui.tvguide.TvGuideScreen
 
 private enum class AppDestination(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
+    val unselectedIcon: ImageVector,
+    val showInCompactBar: Boolean = true
 ) {
-    SPORTS_HUB("sports_hub", "Sports", Icons.Filled.SportsScore, Icons.Outlined.SportsScore),
-    TV_GUIDE("tv_guide", "TV Guide", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
-    MULTIVIEW("multiview", "Multiview", Icons.Filled.GridView, Icons.Outlined.GridView),
-    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay),
-    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+    TV_GUIDE("tv_guide", "TV Guide", Icons.Filled.LiveTv, Icons.Outlined.LiveTv, true),
+    SPORTS_HUB("sports_hub", "Sports", Icons.Filled.SportsScore, Icons.Outlined.SportsScore, true),
+    TRAKT("trakt", "Trakt", Icons.Filled.Movie, Icons.Outlined.Movie, true),
+    MULTIVIEW("multiview", "Multiview", Icons.Filled.GridView, Icons.Outlined.GridView, true),
+    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay, false),
+    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, true)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,9 +101,12 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     val liveScoreAlert by viewModel.liveScoreAlert.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val isPlaylistBusy by viewModel.isPlaylistBusy.collectAsStateWithLifecycle()
+    val traktSession by viewModel.trakt.session.collectAsStateWithLifecycle()
+    val traktUiState by viewModel.trakt.uiState.collectAsStateWithLifecycle()
 
     var currentTabName by rememberSaveable { mutableStateOf(AppDestination.TV_GUIDE.name) }
     val currentTab = remember(currentTabName) { AppDestination.valueOf(currentTabName) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
@@ -113,7 +123,6 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
         sportsUiState.events.count { it.phase == EventPhase.LIVE }
     }
 
-    // Back handler on non-home tabs returns to TV Guide
     BackHandler(enabled = currentTab != AppDestination.TV_GUIDE && activePlayback == null && sportsUiState.activeMatchCentre == null) {
         currentTabName = AppDestination.TV_GUIDE.name
     }
@@ -128,7 +137,6 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 val useNavigationRail = maxWidth >= 720.dp
 
                 if (useNavigationRail) {
-                    // TiviMate-inspired TV / Tablet Left Rail layout
                     Row(modifier = Modifier.fillMaxSize()) {
                         NavigationRail(
                             containerColor = BroadcastNavy,
@@ -147,7 +155,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                             dest = dest,
                                             selected = selected,
                                             liveEventsCount = liveEventsCount,
-                                            multiviewCount = multiviewSlots.size
+                                            multiviewCount = multiviewSlots.size,
+                                            upNextCount = traktUiState.upNextShows.size
                                         )
                                     },
                                     label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -179,13 +188,14 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 multiviewSlots = multiviewSlots,
                                 activeMultiviewAudioIndex = activeMultiviewAudioIndex,
                                 isPlaylistBusy = isPlaylistBusy,
+                                traktSession = traktSession,
+                                traktUiState = traktUiState,
                                 onNavigateToTab = { currentTabName = it.name },
                                 modifier = Modifier.padding(innerPadding)
                             )
                         }
                     }
                 } else {
-                    // Compact Phone Bottom Navigation Bar layout
                     Scaffold(
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         containerColor = BroadcastObsidian,
@@ -195,7 +205,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 containerColor = BroadcastNavy,
                                 modifier = Modifier.testTag("main_bottom_nav")
                             ) {
-                                AppDestination.entries.forEach { dest ->
+                                AppDestination.entries.filter { it.showInCompactBar }.forEach { dest ->
                                     val selected = currentTab == dest
                                     NavigationBarItem(
                                         selected = selected,
@@ -205,7 +215,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                                 dest = dest,
                                                 selected = selected,
                                                 liveEventsCount = liveEventsCount,
-                                                multiviewCount = multiviewSlots.size
+                                                multiviewCount = multiviewSlots.size,
+                                                upNextCount = traktUiState.upNextShows.size
                                             )
                                         },
                                         label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -232,6 +243,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             multiviewSlots = multiviewSlots,
                             activeMultiviewAudioIndex = activeMultiviewAudioIndex,
                             isPlaylistBusy = isPlaylistBusy,
+                            traktSession = traktSession,
+                            traktUiState = traktUiState,
                             onNavigateToTab = { currentTabName = it.name },
                             modifier = Modifier.padding(innerPadding)
                         )
@@ -239,7 +252,6 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 }
             }
 
-            // Full Match Centre Bottom Sheet when opened from Sports Hub
             if (activePlayback == null && sportsUiState.activeMatchCentre != null) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
@@ -267,7 +279,6 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 }
             }
 
-            // Full-Screen Media3 Video Player Overlay (with Sports Mode + In-Player Match Centre)
             activePlayback?.let { session ->
                 VideoPlayerOverlay(
                     session = session,
@@ -277,13 +288,13 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                     liveScoreAlert = liveScoreAlert,
                     activeMatchCentre = sportsUiState.activeMatchCentre,
                     isLoadingMatchCentre = sportsUiState.isLoadingMatchCentre,
-                    onClose = { viewModel.closePlayer() },
+                    onClose = { pct -> viewModel.closePlayer(pct) },
                     onChannelPrev = { viewModel.tuneAdjacentChannel(-1) },
                     onChannelNext = { viewModel.tuneAdjacentChannel(1) },
                     onToggleFavorite = { viewModel.toggleChannelFavorite(it) },
                     onAddToMultiview = { ch ->
                         viewModel.addToMultiview(ch)
-                        viewModel.closePlayer()
+                        viewModel.closePlayer(0f)
                         currentTabName = AppDestination.MULTIVIEW.name
                     },
                     onCycleAspectRatio = { viewModel.setAspectRatio(it) },
@@ -295,9 +306,17 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                     },
                     onScheduleSingleMatch = { ev -> viewModel.scheduleMatchRecording(ev, false) },
                     onScheduleAllTeamMatches = { ev, team -> viewModel.scheduleMatchRecording(ev, true, team) },
-                    onDismissScoreAlert = { viewModel.dismissScoreAlert() }
+                    onDismissScoreAlert = { viewModel.dismissScoreAlert() },
+                    onTraktScrobbleNow = { title, pct -> viewModel.trakt.manualScrobbleCurrentProgram(title, pct) },
+                    onTraktPause = { pct -> viewModel.trakt.onPlaybackPaused(pct) },
+                    isTraktScrobbling = traktUiState.activeScrobbleItem != null
                 )
             }
+
+            RpgtvSplashOverlay(
+                visible = showSplash,
+                onFinished = { showSplash = false }
+            )
         }
     }
 }
@@ -307,12 +326,18 @@ private fun DestinationIconWithBadge(
     dest: AppDestination,
     selected: Boolean,
     liveEventsCount: Int,
-    multiviewCount: Int
+    multiviewCount: Int,
+    upNextCount: Int
 ) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
     when {
         dest == AppDestination.SPORTS_HUB && liveEventsCount > 0 -> {
             BadgedBox(badge = { Badge { Text(liveEventsCount.toString()) } }) {
+                Icon(icon, contentDescription = dest.label)
+            }
+        }
+        dest == AppDestination.TRAKT && upNextCount > 0 -> {
+            BadgedBox(badge = { Badge { Text(upNextCount.toString()) } }) {
                 Icon(icon, contentDescription = dest.label)
             }
         }
@@ -343,6 +368,8 @@ private fun MainTabContent(
     multiviewSlots: List<com.example.data.local.ChannelEntity>,
     activeMultiviewAudioIndex: Int,
     isPlaylistBusy: Boolean,
+    traktSession: TraktSession,
+    traktUiState: TraktUiState,
     onNavigateToTab: (AppDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -399,6 +426,31 @@ private fun MainTabContent(
             )
         }
 
+        AppDestination.TRAKT -> {
+            TraktHubScreen(
+                uiState = traktUiState,
+                session = traktSession,
+                onSelectTab = viewModel.trakt::selectTab,
+                onSelectMediaFilter = viewModel.trakt::setMediaTypeFilter,
+                onStartDeviceAuth = viewModel.trakt::startDeviceAuth,
+                onCancelDeviceAuth = viewModel.trakt::cancelDeviceAuth,
+                onDisconnect = viewModel.trakt::disconnect,
+                onSyncNow = viewModel.trakt::syncAllUserData,
+                onToggleAutoScrobble = viewModel.trakt::setAutoScrobble,
+                onSearchChange = viewModel.trakt::updateSearchQuery,
+                onMarkUpNextWatched = viewModel.trakt::markUpNextEpisodeWatched,
+                onMarkItemWatched = viewModel.trakt::markItemWatched,
+                onToggleWatchlist = viewModel.trakt::toggleWatchlist,
+                onRemoveHistory = viewModel.trakt::removeFromHistory,
+                onFindInChannels = { title ->
+                    viewModel.selectGroupFilter(ChannelGroupFilter(ChannelGroupFilterType.ALL, "All Channels"))
+                    viewModel.updateTvSearchQuery(title)
+                    onNavigateToTab(AppDestination.TV_GUIDE)
+                },
+                modifier = modifier
+            )
+        }
+
         AppDestination.MULTIVIEW -> {
             MultiviewScreen(
                 slots = multiviewSlots,
@@ -446,6 +498,7 @@ private fun MainTabContent(
                 onSelectAspectRatio = viewModel::setAspectRatio,
                 onChangeExtraBuffer = viewModel::setExtraBufferMinutes,
                 onDeleteRecording = viewModel::deleteRecording,
+                onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
                 modifier = modifier
             )
         }
