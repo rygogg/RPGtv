@@ -53,10 +53,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.sports.EventPhase
 import com.example.data.trakt.TraktSession
+import com.example.data.updater.AppUpdateInfo
 import com.example.ui.multiview.MultiviewScreen
 import com.example.ui.player.VideoPlayerOverlay
 import com.example.ui.playlists.PlaylistManagerScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.UpdateAvailableDialog
 import com.example.ui.sports.MatchCentreContent
 import com.example.ui.sports.SportsHubScreen
 import com.example.ui.splash.RpgtvSplashOverlay
@@ -103,6 +105,9 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     val isPlaylistBusy by viewModel.isPlaylistBusy.collectAsStateWithLifecycle()
     val traktSession by viewModel.trakt.session.collectAsStateWithLifecycle()
     val traktUiState by viewModel.trakt.uiState.collectAsStateWithLifecycle()
+    val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
 
     var currentTabName by rememberSaveable { mutableStateOf(AppDestination.TV_GUIDE.name) }
     val currentTab = remember(currentTabName) { AppDestination.valueOf(currentTabName) }
@@ -190,6 +195,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 isPlaylistBusy = isPlaylistBusy,
                                 traktSession = traktSession,
                                 traktUiState = traktUiState,
+                                updateInfo = updateInfo,
+                                isCheckingUpdates = isCheckingUpdates,
                                 onNavigateToTab = { currentTabName = it.name },
                                 modifier = Modifier.padding(innerPadding)
                             )
@@ -245,6 +252,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             isPlaylistBusy = isPlaylistBusy,
                             traktSession = traktSession,
                             traktUiState = traktUiState,
+                            updateInfo = updateInfo,
+                            isCheckingUpdates = isCheckingUpdates,
                             onNavigateToTab = { currentTabName = it.name },
                             modifier = Modifier.padding(innerPadding)
                         )
@@ -317,6 +326,16 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 visible = showSplash,
                 onFinished = { showSplash = false }
             )
+
+            if (!showSplash && showUpdateDialog && updateInfo?.isUpdateAvailable == true) {
+                updateInfo?.let { info ->
+                    UpdateAvailableDialog(
+                        updateInfo = info,
+                        savedDownloaderCode = settings.downloaderCode,
+                        onDismiss = { viewModel.dismissUpdateDialog() }
+                    )
+                }
+            }
         }
     }
 }
@@ -370,6 +389,8 @@ private fun MainTabContent(
     isPlaylistBusy: Boolean,
     traktSession: TraktSession,
     traktUiState: TraktUiState,
+    updateInfo: AppUpdateInfo?,
+    isCheckingUpdates: Boolean,
     onNavigateToTab: (AppDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -499,6 +520,10 @@ private fun MainTabContent(
                 onChangeExtraBuffer = viewModel::setExtraBufferMinutes,
                 onDeleteRecording = viewModel::deleteRecording,
                 onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                updateInfo = updateInfo,
+                isCheckingUpdates = isCheckingUpdates,
+                onCheckForUpdates = { viewModel.checkForAppUpdates(userInitiated = true) },
+                onSaveDownloaderCode = viewModel::setDownloaderCode,
                 modifier = modifier
             )
         }

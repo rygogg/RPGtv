@@ -1,5 +1,7 @@
 package com.example.ui.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -20,34 +23,47 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.AppSettings
 import com.example.data.local.AspectRatioMode
 import com.example.data.local.EpgDensity
 import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.ScheduledRecordingEntity
+import com.example.data.updater.AppUpdateInfo
+import com.example.data.updater.GitHubUpdateChecker
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.BroadcastSurface
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.StadiumEmerald
 import com.example.ui.theme.tvRemoteFocusable
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,9 +86,15 @@ fun SettingsScreen(
     onChangeExtraBuffer: (Int) -> Unit,
     onDeleteRecording: (Long) -> Unit,
     onOpenPlaylists: () -> Unit,
+    updateInfo: AppUpdateInfo?,
+    isCheckingUpdates: Boolean,
+    onCheckForUpdates: () -> Unit,
+    onSaveDownloaderCode: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dateFmt = remember { SimpleDateFormat("EEE, MMM d • h:mm a", Locale.US) }
+    val context = LocalContext.current
+    var codeDraft by remember(settings.downloaderCode) { mutableStateOf(settings.downloaderCode) }
 
     LazyColumn(
         modifier = modifier
@@ -96,6 +118,92 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("  Manage Playlists & XMLTV EPG Sources")
+                }
+            }
+        }
+
+        // App Updates (GitHub Releases: rygogg/RPGtv + Downloader Code)
+        item {
+            SettingsCard(title = "App Updates (GitHub: ${GitHubUpdateChecker.REPO_OWNER}/${GitHubUpdateChecker.REPO_NAME})") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Installed Version: v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = when {
+                                updateInfo?.isUpdateAvailable == true -> "New update ready: ${updateInfo.tagName}"
+                                updateInfo != null -> "Up to date (${updateInfo.tagName})"
+                                else -> "Checks rygogg/RPGtv Releases automatically on launch"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateInfo?.isUpdateAvailable == true) StadiumEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isCheckingUpdates) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
+                }
+
+                Text(
+                    text = "Permanent Downloader URL:\n${GitHubUpdateChecker.LATEST_APK_PERMALINK}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = codeDraft,
+                        onValueChange = { codeDraft = it.filter(Char::isDigit).take(12) },
+                        label = { Text("Saved aftv.news Downloader Code") },
+                        placeholder = { Text("e.g., 482910") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("settings_downloader_code_input")
+                    )
+                    OutlinedButton(
+                        onClick = { onSaveDownloaderCode(codeDraft) },
+                        modifier = Modifier.testTag("settings_save_code_btn")
+                    ) {
+                        Text("Save")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !isCheckingUpdates,
+                        modifier = Modifier.weight(1f).testTag("settings_check_updates_btn")
+                    ) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check Updates")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val target = updateInfo?.apkDownloadUrl ?: GitHubUpdateChecker.LATEST_APK_PERMALINK
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        modifier = Modifier.testTag("settings_open_apk_link_btn")
+                    ) {
+                        Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("APK Link")
+                    }
                 }
             }
         }

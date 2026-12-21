@@ -25,6 +25,8 @@ import com.example.data.sports.SportEvent
 import com.example.data.sports.SportsCatalog
 import com.example.data.trakt.TraktApiClient
 import com.example.data.trakt.TraktTokenStore
+import com.example.data.updater.AppUpdateInfo
+import com.example.data.updater.GitHubUpdateChecker
 import com.example.ui.theme.AccentPreset
 import com.example.ui.trakt.TraktController
 import kotlinx.coroutines.Job
@@ -258,6 +260,16 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     private val _isPlaylistBusy = MutableStateFlow(false)
     val isPlaylistBusy: StateFlow<Boolean> = _isPlaylistBusy.asStateFlow()
 
+    private val updateChecker = GitHubUpdateChecker(repository.httpClient)
+    private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val updateInfo: StateFlow<AppUpdateInfo?> = _updateInfo.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _isCheckingUpdates = MutableStateFlow(false)
+    val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
+
     private var sportsFetchJob: Job? = null
     private var livePollJob: Job? = null
 
@@ -272,6 +284,7 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         }
         loadSportsForCurrentSelection(forceRefresh = false)
         startLiveScorePolling()
+        checkForAppUpdates(userInitiated = false)
     }
 
     private fun buildDaySlots(): List<DaySlot> {
@@ -720,6 +733,34 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     fun setAspectRatio(mode: AspectRatioMode) = viewModelScope.launch { settingsStore.setAspectRatio(mode) }
     fun setExtraBufferMinutes(minutes: Int) = viewModelScope.launch { settingsStore.setExtraBufferMinutes(minutes) }
     fun setCustomUserAgent(ua: String) = viewModelScope.launch { settingsStore.setCustomUserAgent(ua) }
+    fun setDownloaderCode(code: String) = viewModelScope.launch { settingsStore.setDownloaderCode(code) }
+
+    fun checkForAppUpdates(userInitiated: Boolean) {
+        viewModelScope.launch {
+            _isCheckingUpdates.value = true
+            val result = updateChecker.checkForUpdates()
+            _isCheckingUpdates.value = false
+            result.fold(
+                onSuccess = { info ->
+                    _updateInfo.value = info
+                    if (info.isUpdateAvailable) {
+                        _showUpdateDialog.value = true
+                    } else if (userInitiated) {
+                        _statusMessage.value = "RPGtv v${info.currentVersion} is up to date"
+                    }
+                },
+                onFailure = { err ->
+                    if (userInitiated) {
+                        _statusMessage.value = "Could not check GitHub updates: ${err.message}"
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
 
     fun clearStatusMessage() {
         _statusMessage.value = null
