@@ -1,0 +1,709 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.TiviDeckRepository
+import com.example.data.local.AppSettings
+import com.example.data.local.AspectRatioMode
+import com.example.data.local.ChannelEntity
+import com.example.data.local.EpgDensity
+import com.example.data.local.EpgProgramEntity
+import com.example.data.local.FollowedSportsItemEntity
+import com.example.data.local.PlaylistEntity
+import com.example.data.local.ScheduledRecordingEntity
+import com.example.data.local.SettingsDataStore
+import com.example.data.local.TiviDeckDatabase
+import com.example.data.parser.M3uParser
+import com.example.data.sports.ChannelMatcher
+import com.example.data.sports.EventPhase
+import com.example.data.sports.LeagueDefinition
+import com.example.data.sports.LiveScoreAlert
+import com.example.data.sports.MatchCentreDetail
+import com.example.data.sports.SportCategory
+import com.example.data.sports.SportEvent
+import com.example.data.sports.SportsCatalog
+import com.example.ui.theme.AccentPreset
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+data class PlaybackSession(
+    val channel: ChannelEntity,
+    val streamUrl: String,
+    val programTitle: String,
+    val programSubtitle: String = "",
+    val isCatchup: Boolean = false,
+    val associatedEvent: SportEvent? = null
+)
+
+data class DaySlot(
+    val dayOffset: Int, // -1 (Yesterday) .. +6
+    val dateKey: String, // yyyyMMdd
+    val shortLabel: String, // "Yest", "Today", "Mon"
+    val dayNumber: String // "20"
+)
+
+enum class ChannelGroupFilterType {
+    ALL,
+    FAVORITES,
+    RECENT,
+    SPORTS_ONLY,
+    CATCHUP_ONLY,
+    PLAYLIST,
+    CATEGORY
+}
+
+data class ChannelGroupFilter(
+    val type: ChannelGroupFilterType,
+    val label: String,
+    val value: String = ""
+)
+
+data class SportsUiState(
+    val selectedDayOffset: Int = 0,
+    val selectedCategory: SportCategory = SportCategory.ALL,
+    val selectedLeagueId: String? = null, // null = all leagues in category
+    val onlyMatchedChannels: Boolean = false,
+    val onlyLiveNow: Boolean = false,
+    val searchQuery: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val events: List<SportEvent> = emptyList(),
+    val activeMatchCentre: MatchCentreDetail? = null,
+    val isLoadingMatchCentre: Boolean = false
+)
+
+class TiviDeckViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = TiviDeckDatabase.getInstance(application)
+    private val settingsStore = SettingsDataStore(application)
+    val repository = TiviDeckRepository(db, settingsStore)
+
+    val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        AppSettings()
+    )
+
+    val playlists: StateFlow<List<PlaylistEntity>> = repository.playlistsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val allChannels: StateFlow<List<ChannelEntity>> = repository.visibleChannelsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val favoriteChannels: StateFlow<List<ChannelEntity>> = repository.favoriteChannelsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val recentChannels: StateFlow<List<ChannelEntity>> = repository.recentChannelsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val followedSports: StateFlow<List<FollowedSportsItemEntity>> = repository.followedSportsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val scheduledRecordings: StateFlow<List<ScheduledRecordingEntity>> = repository.recordingsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    private val epgWindowStartMs = System.currentTimeMillis() - 6L * 3_600_000L
+    private val epgWindowEndMs = System.currentTimeMillis() + 18L * 3_600_000L
+
+    val epgPrograms: StateFlow<List<EpgProgramEntity>> =
+        repository.observeEpgWindow(epgWindowStartMs, epgWindowEndMs).stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            emptyList()
+        )
+
+    // TV Guide filtering state
+    private val _selectedGroupFilter = MutableStateFlow(
+        ChannelGroupFilter(ChannelGroupFilterType.ALL, "All Channels")
+    )
+    val selectedGroupFilter: StateFlow<ChannelGroupFilter> = _selectedGroupFilter.asStateFlow()
+
+    private val _tvSearchQuery = MutableStateFlow("")
+    val tvSearchQuery: StateFlow<String> = _tvSearchQuery.asStateFlow()
+
+    val filteredChannels: StateFlow<List<ChannelEntity>> = combine(
+        allChannels,
+        favoriteChannels,
+        recentChannels,
+        _selectedGroupFilter,
+        _tvSearchQuery
+    ) { all, favs, recent, filter, query ->
+        val base = when (filter.type) {
+            ChannelGroupFilterType.ALL -> all
+            ChannelGroupFilterType.FAVORITES -> favs
+            ChannelGroupFilterType.RECENT -> recent
+            ChannelGroupFilterType.SPORTS_ONLY -> all.filter { isSportsChannel(it) }
+            ChannelGroupFilterType.CATCHUP_ONLY -> all.filter { it.catchupDays > 0 || it.catchupType.isNotBlank() }
+            ChannelGroupFilterType.PLAYLIST -> all.filter { it.playlistId.toString() == filter.value }
+            ChannelGroupFilterType.CATEGORY -> all.filter { it.groupTitle.equals(filter.value, ignoreCase = true) }
+        }
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) base else base.filter {
+            it.name.lowercase(Locale.US).contains(q) ||
+                it.groupTitle.lowercase(Locale.US).contains(q) ||
+                it.tvgName.lowercase(Locale.US).contains(q)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Playback & Multiview
+    private val _activePlayback = MutableStateFlow<PlaybackSession?>(null)
+    val activePlayback: StateFlow<PlaybackSession?> = _activePlayback.asStateFlow()
+
+    private val _multiviewSlots = MutableStateFlow<List<ChannelEntity>>(emptyList())
+    val multiviewSlots: StateFlow<List<ChannelEntity>> = _multiviewSlots.asStateFlow()
+
+    private val _activeMultiviewAudioIndex = MutableStateFlow(0)
+    val activeMultiviewAudioIndex: StateFlow<Int> = _activeMultiviewAudioIndex.asStateFlow()
+
+    // Sports Hub state
+    val daySlots: List<DaySlot> = buildDaySlots()
+
+    private val _rawSportsEvents = MutableStateFlow<List<SportEvent>>(emptyList())
+    private val _sportsUiState = MutableStateFlow(SportsUiState())
+    val sportsUiState: StateFlow<SportsUiState> = combine(
+        _sportsUiState,
+        _rawSportsEvents,
+        allChannels,
+        epgPrograms,
+        followedSports
+    ) { ui, rawEvents, channels, epg, followed ->
+        val followedIds = followed.map { it.id }.toSet()
+        val enriched = rawEvents.map { ev ->
+            val awayFollowKey = "team:${ev.leagueId}:${ev.away.id}"
+            val homeFollowKey = "team:${ev.leagueId}:${ev.home.id}"
+            val leagueFollowKey = "league:${ev.leagueId}"
+            val isFollowed = followedIds.contains(awayFollowKey) ||
+                followedIds.contains(homeFollowKey) ||
+                followedIds.contains(leagueFollowKey)
+            val matches = ChannelMatcher.matchEventToChannels(ev, channels, epg)
+            ev.copy(matchedStreams = matches, isFollowed = isFollowed)
+        }
+
+        val q = ui.searchQuery.trim().lowercase(Locale.US)
+        val filtered = enriched
+            .filter { ev ->
+                if (ui.selectedCategory == SportCategory.FOLLOWING && !ev.isFollowed) return@filter false
+                if (ui.onlyMatchedChannels && ev.matchedStreams.isEmpty()) return@filter false
+                if (ui.onlyLiveNow && ev.phase != EventPhase.LIVE) return@filter false
+                if (q.isNotEmpty()) {
+                    val hay = "${ev.name} ${ev.away.name} ${ev.home.name} ${ev.leagueName} ${ev.broadcasts.joinToString(" ")}".lowercase(Locale.US)
+                    if (!hay.contains(q)) return@filter false
+                }
+                true
+            }
+            .sortedWith(
+                compareByDescending<SportEvent> { it.isFollowed }
+                    .thenBy { phaseSortOrder(it.phase) }
+                    .thenByDescending { it.isUsaNationalMatch }
+                    .thenByDescending { it.matchedStreams.isNotEmpty() }
+                    .thenBy { it.startTimeMs }
+            )
+
+        ui.copy(events = filtered)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SportsUiState())
+
+    // Live score alert popups for Sports Mode in Player
+    private val _liveScoreAlert = MutableStateFlow<LiveScoreAlert?>(null)
+    val liveScoreAlert: StateFlow<LiveScoreAlert?> = _liveScoreAlert.asStateFlow()
+    private val previousScoresByEventId = mutableMapOf<String, String>()
+
+    // Transient UI status messages (playlist import feedback, etc.)
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isPlaylistBusy = MutableStateFlow(false)
+    val isPlaylistBusy: StateFlow<Boolean> = _isPlaylistBusy.asStateFlow()
+
+    private var sportsFetchJob: Job? = null
+    private var livePollJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.ensureStarterPlaylistIfEmpty()
+            // Auto-populate first 2 sports channels into Multiview for instant preview readiness
+            val initialChannels = repository.getAllVisibleChannelsOnce()
+            if (_multiviewSlots.value.isEmpty() && initialChannels.size >= 2) {
+                _multiviewSlots.value = initialChannels.take(2)
+            }
+        }
+        loadSportsForCurrentSelection(forceRefresh = false)
+        startLiveScorePolling()
+    }
+
+    private fun buildDaySlots(): List<DaySlot> {
+        val keyFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val dowFmt = SimpleDateFormat("EEE", Locale.US)
+        val dayFmt = SimpleDateFormat("d", Locale.US)
+        return (-1..6).map { offset ->
+            val cal = Calendar.getInstance()
+            cal.add(Calendar.DAY_OF_YEAR, offset)
+            val label = when (offset) {
+                -1 -> "Yest"
+                0 -> "Today"
+                1 -> "Tmrw"
+                else -> dowFmt.format(cal.time)
+            }
+            DaySlot(
+                dayOffset = offset,
+                dateKey = keyFmt.format(cal.time),
+                shortLabel = label,
+                dayNumber = dayFmt.format(cal.time)
+            )
+        }
+    }
+
+    private fun phaseSortOrder(phase: EventPhase): Int = when (phase) {
+        EventPhase.LIVE -> 0
+        EventPhase.UPCOMING -> 1
+        EventPhase.FINAL -> 2
+    }
+
+    fun isSportsChannel(channel: ChannelEntity): Boolean {
+        val hay = "${channel.groupTitle} ${channel.name} ${channel.tvgName}".lowercase(Locale.US)
+        val keywords = listOf(
+            "sport", "espn", "fox sports", "fs1", "fs2", "nfl", "nba", "wnba", "mlb", "mls",
+            "nhl", "soccer", "football", "basketball", "baseball", "softball", "volleyball",
+            "btn", "sec", "acc", "cbssn", "tnt", "tbs", "sky sports", "bein", "tudn", "tennis", "golf", "ufc"
+        )
+        return keywords.any { hay.contains(it) }
+    }
+
+    // --- TV Guide & Channel Actions ---
+
+    fun selectGroupFilter(filter: ChannelGroupFilter) {
+        _selectedGroupFilter.value = filter
+    }
+
+    fun updateTvSearchQuery(query: String) {
+        _tvSearchQuery.value = query
+    }
+
+    fun toggleChannelFavorite(channel: ChannelEntity) {
+        viewModelScope.launch { repository.toggleFavorite(channel) }
+    }
+
+    fun hideChannel(channel: ChannelEntity) {
+        viewModelScope.launch {
+            repository.hideChannel(channel.id)
+            _statusMessage.value = "Hidden ${channel.name}"
+        }
+    }
+
+    fun playLiveChannel(channel: ChannelEntity, programTitle: String = "", associatedEvent: SportEvent? = null) {
+        viewModelScope.launch { repository.markChannelWatched(channel.id) }
+        _activePlayback.value = PlaybackSession(
+            channel = channel,
+            streamUrl = channel.streamUrl,
+            programTitle = programTitle.ifBlank { channel.name },
+            programSubtitle = "${channel.groupTitle} • ${channel.qualityTag}",
+            isCatchup = false,
+            associatedEvent = associatedEvent
+        )
+    }
+
+    fun playCatchupProgram(channel: ChannelEntity, program: EpgProgramEntity) {
+        val catchupUrl = M3uParser.buildCatchupUrl(channel, program.startTimeMs, program.endTimeMs)
+        viewModelScope.launch { repository.markChannelWatched(channel.id) }
+        _activePlayback.value = PlaybackSession(
+            channel = channel,
+            streamUrl = catchupUrl,
+            programTitle = program.title,
+            programSubtitle = "Catch-up TV • ${channel.name}",
+            isCatchup = true,
+            associatedEvent = null
+        )
+    }
+
+    fun closePlayer() {
+        _activePlayback.value = null
+    }
+
+    fun tuneAdjacentChannel(delta: Int) {
+        val current = _activePlayback.value?.channel ?: return
+        val list = filteredChannels.value.ifEmpty { allChannels.value }
+        if (list.isEmpty()) return
+        val idx = list.indexOfFirst { it.id == current.id }
+        val nextIdx = if (idx < 0) 0 else (idx + delta + list.size) % list.size
+        val nextCh = list[nextIdx]
+        val now = System.currentTimeMillis()
+        val currentProg = epgPrograms.value.firstOrNull {
+            it.tvgId.equals(nextCh.tvgId, ignoreCase = true) && it.startTimeMs <= now && it.endTimeMs >= now
+        }
+        playLiveChannel(nextCh, currentProg?.title.orEmpty())
+    }
+
+    // --- Multiview Actions ---
+
+    fun addToMultiview(channel: ChannelEntity) {
+        _multiviewSlots.update { current ->
+            if (current.any { it.id == channel.id }) {
+                _statusMessage.value = "${channel.name} is already in Multiview"
+                current
+            } else if (current.size >= 4) {
+                _statusMessage.value = "Multiview full (4 streams). Replaced oldest slot."
+                current.drop(1) + channel
+            } else {
+                _statusMessage.value = "Added ${channel.name} to Multiview (${current.size + 1}/4)"
+                current + channel
+            }
+        }
+    }
+
+    fun removeFromMultiview(channelId: Long) {
+        _multiviewSlots.update { list ->
+            val next = list.filterNot { it.id == channelId }
+            if (_activeMultiviewAudioIndex.value >= next.size) {
+                _activeMultiviewAudioIndex.value = 0
+            }
+            next
+        }
+    }
+
+    fun setMultiviewAudioFocus(index: Int) {
+        _activeMultiviewAudioIndex.value = index
+    }
+
+    fun clearMultiview() {
+        _multiviewSlots.value = emptyList()
+        _activeMultiviewAudioIndex.value = 0
+    }
+
+    // --- Sports Hub Actions ---
+
+    fun selectSportsDay(dayOffset: Int) {
+        _sportsUiState.update { it.copy(selectedDayOffset = dayOffset) }
+        loadSportsForCurrentSelection(forceRefresh = false)
+    }
+
+    fun selectSportsCategory(category: SportCategory) {
+        _sportsUiState.update { it.copy(selectedCategory = category, selectedLeagueId = null) }
+        loadSportsForCurrentSelection(forceRefresh = false)
+    }
+
+    fun selectSportsLeague(leagueId: String?) {
+        _sportsUiState.update { it.copy(selectedLeagueId = leagueId) }
+        loadSportsForCurrentSelection(forceRefresh = false)
+    }
+
+    fun toggleOnlyMatchedChannels() {
+        _sportsUiState.update { it.copy(onlyMatchedChannels = !it.onlyMatchedChannels) }
+    }
+
+    fun toggleOnlyLiveNow() {
+        _sportsUiState.update { it.copy(onlyLiveNow = !it.onlyLiveNow) }
+    }
+
+    fun updateSportsSearch(query: String) {
+        _sportsUiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun refreshSports() {
+        loadSportsForCurrentSelection(forceRefresh = true)
+    }
+
+    private fun loadSportsForCurrentSelection(forceRefresh: Boolean) {
+        sportsFetchJob?.cancel()
+        sportsFetchJob = viewModelScope.launch {
+            val state = _sportsUiState.value
+            val dateKey = daySlots.find { it.dayOffset == state.selectedDayOffset }?.dateKey
+                ?: daySlots.first { it.dayOffset == 0 }.dateKey
+
+            val leaguesToFetch: List<LeagueDefinition> = when {
+                state.selectedLeagueId != null -> listOfNotNull(SportsCatalog.findById(state.selectedLeagueId))
+                state.selectedCategory == SportCategory.FOLLOWING -> {
+                    val followedLeagueIds = followedSports.value.map { it.leagueSlug }.distinct()
+                    val matched = followedLeagueIds.mapNotNull { SportsCatalog.findById(it) }
+                    matched.ifEmpty { SportsCatalog.leaguesForCategory(SportCategory.ALL) }
+                }
+                else -> SportsCatalog.leaguesForCategory(state.selectedCategory)
+            }
+
+            _sportsUiState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                val fetched = repository.fetchSportsForDate(leaguesToFetch, dateKey, forceRefresh)
+                _rawSportsEvents.value = fetched
+                // Seed score tracker for Sports Mode alerts
+                fetched.filter { it.phase == EventPhase.LIVE }.forEach { ev ->
+                    previousScoresByEventId.putIfAbsent(ev.id, "${ev.away.score}-${ev.home.score}")
+                }
+                _sportsUiState.update { it.copy(isLoading = false) }
+            } catch (e: Exception) {
+                _sportsUiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Could not load live schedule (${e.message ?: "check connection"})"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openMatchCentre(event: SportEvent) {
+        viewModelScope.launch {
+            _sportsUiState.update {
+                it.copy(
+                    isLoadingMatchCentre = true,
+                    activeMatchCentre = MatchCentreDetail(
+                        event = event,
+                        venueFull = event.venue.ifBlank { "Loading venue..." },
+                        attendance = "",
+                        headlineNote = "",
+                        lineScores = emptyList(),
+                        teamStats = emptyList(),
+                        keyPlays = emptyList(),
+                        awayLeaders = emptyList(),
+                        homeLeaders = emptyList()
+                    )
+                )
+            }
+            val detail = repository.fetchMatchCentre(event)
+            // Keep latest matched streams on the event
+            val enrichedEvent = sportsUiState.value.events.find { it.id == event.id } ?: event
+            _sportsUiState.update {
+                it.copy(
+                    isLoadingMatchCentre = false,
+                    activeMatchCentre = detail.copy(event = enrichedEvent)
+                )
+            }
+        }
+    }
+
+    fun closeMatchCentre() {
+        _sportsUiState.update { it.copy(activeMatchCentre = null, isLoadingMatchCentre = false) }
+    }
+
+    fun toggleFollowTeam(leagueId: String, teamId: String, name: String, shortName: String, logoUrl: String) {
+        val followId = "team:$leagueId:$teamId"
+        val currentlyFollowed = followedSports.value.any { it.id == followId }
+        viewModelScope.launch {
+            repository.toggleFollowItem(
+                FollowedSportsItemEntity(
+                    id = followId,
+                    itemType = "TEAM",
+                    leagueSlug = leagueId,
+                    name = name,
+                    shortName = shortName,
+                    logoUrl = logoUrl
+                ),
+                currentlyFollowed
+            )
+            _statusMessage.value = if (currentlyFollowed) "Unfollowed $shortName" else "Following $shortName"
+        }
+    }
+
+    fun toggleFollowLeague(league: LeagueDefinition) {
+        val followId = "league:${league.id}"
+        val currentlyFollowed = followedSports.value.any { it.id == followId }
+        viewModelScope.launch {
+            repository.toggleFollowItem(
+                FollowedSportsItemEntity(
+                    id = followId,
+                    itemType = "LEAGUE",
+                    leagueSlug = league.id,
+                    name = league.name,
+                    shortName = league.shortName
+                ),
+                currentlyFollowed
+            )
+            _statusMessage.value = if (currentlyFollowed) "Unfollowed ${league.shortName}" else "Following ${league.name}"
+        }
+    }
+
+    fun scheduleMatchRecording(event: SportEvent, isTeamRule: Boolean, teamName: String = "") {
+        val bestStream = event.matchedStreams.firstOrNull()?.channel
+        viewModelScope.launch {
+            repository.scheduleRecording(
+                ScheduledRecordingEntity(
+                    eventId = event.id,
+                    title = if (isTeamRule && teamName.isNotBlank()) "All $teamName Matches" else event.shortName,
+                    leagueName = event.leagueShortName,
+                    channelName = bestStream?.name ?: (event.broadcasts.firstOrNull() ?: "Auto-match channel"),
+                    streamUrl = bestStream?.streamUrl.orEmpty(),
+                    startTimeMs = event.startTimeMs,
+                    extraBufferMinutes = settings.value.extraBufferMinutes,
+                    isTeamRule = isTeamRule,
+                    teamName = teamName
+                )
+            )
+            _statusMessage.value = if (isTeamRule) {
+                "Auto-record rule saved for $teamName (+${settings.value.extraBufferMinutes}m buffer)"
+            } else {
+                "Scheduled ${event.shortName} (+${settings.value.extraBufferMinutes}m extra-time buffer)"
+            }
+        }
+    }
+
+    fun deleteRecording(id: Long) {
+        viewModelScope.launch { repository.deleteRecording(id) }
+    }
+
+    private fun startLiveScorePolling() {
+        livePollJob?.cancel()
+        livePollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(40_000L)
+                val s = settings.value
+                if (!s.sportsModePopups || s.hideScores) continue
+                val liveNow = _rawSportsEvents.value.filter { it.phase == EventPhase.LIVE }
+                if (liveNow.isEmpty() || _activePlayback.value == null) continue
+
+                val todayKey = daySlots.firstOrNull { it.dayOffset == 0 }?.dateKey ?: continue
+                val leagueIds = liveNow.map { it.leagueId }.distinct()
+                val leagues = leagueIds.mapNotNull { SportsCatalog.findById(it) }
+                if (leagues.isEmpty()) continue
+
+                val updated = runCatching {
+                    repository.fetchSportsForDate(leagues, todayKey, forceRefresh = true)
+                }.getOrNull() ?: continue
+
+                for (ev in updated.filter { it.phase == EventPhase.LIVE }) {
+                    val newSig = "${ev.away.score}-${ev.home.score}"
+                    val prevSig = previousScoresByEventId[ev.id]
+                    if (prevSig != null && prevSig != newSig) {
+                        _liveScoreAlert.value = LiveScoreAlert(
+                            eventId = ev.id,
+                            leagueShortName = ev.leagueShortName,
+                            summaryText = "${ev.away.abbreviation} ${ev.away.score} - ${ev.home.score} ${ev.home.abbreviation}",
+                            statusDetail = ev.statusDetail
+                        )
+                    }
+                    previousScoresByEventId[ev.id] = newSig
+                }
+            }
+        }
+    }
+
+    fun dismissScoreAlert() {
+        _liveScoreAlert.value = null
+    }
+
+    // --- Playlist & EPG Management ---
+
+    fun addM3uPlaylist(name: String, urlOrContent: String, epgUrl: String) {
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val result = repository.addM3uPlaylist(name, urlOrContent, epgUrl, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = result.fold(
+                onSuccess = { count -> "Loaded $count channels into \"$name\"" },
+                onFailure = { err -> "Failed to load M3U: ${err.message}" }
+            )
+        }
+    }
+
+    fun addXtreamPlaylist(name: String, serverUrl: String, username: String, password: String) {
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val result = repository.addXtreamPlaylist(name, serverUrl, username, password, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = result.fold(
+                onSuccess = { count -> "Connected Xtream Codes: $count live channels loaded" },
+                onFailure = { err -> "Xtream error: ${err.message}" }
+            )
+        }
+    }
+
+    fun addStalkerPortal(name: String, portalUrl: String, macAddress: String, epgUrl: String) {
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val result = repository.addStalkerPortal(name, portalUrl, macAddress, epgUrl)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = result.fold(
+                onSuccess = { "Saved Stalker Portal \"$name\"" },
+                onFailure = { err -> "Error: ${err.message}" }
+            )
+        }
+    }
+
+    fun loadOpenDemoStreams() {
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val res = repository.loadStarterOpenStreams()
+            _isPlaylistBusy.value = false
+            _statusMessage.value = res.fold(
+                onSuccess = { "Loaded $it open HLS demo streams & EPG" },
+                onFailure = { "Error: ${it.message}" }
+            )
+        }
+    }
+
+    fun refreshPlaylist(playlist: PlaylistEntity) {
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val res = repository.refreshPlaylist(playlist, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = res.fold(
+                onSuccess = { "Refreshed ${playlist.name} ($it channels)" },
+                onFailure = { "Refresh failed: ${it.message}" }
+            )
+        }
+    }
+
+    fun syncManualEpgUrl(epgUrl: String) {
+        if (epgUrl.isBlank()) return
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val res = repository.syncEpgFromUrl(epgUrl, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = res.fold(
+                onSuccess = { "Synced $it XMLTV programs" },
+                onFailure = { "EPG sync failed: ${it.message}" }
+            )
+        }
+    }
+
+    fun deletePlaylist(playlist: PlaylistEntity) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlist.id)
+            _statusMessage.value = "Removed ${playlist.name}"
+        }
+    }
+
+    // --- Settings Actions ---
+
+    fun setAccentPreset(preset: AccentPreset) = viewModelScope.launch { settingsStore.setAccentPreset(preset) }
+    fun setEpgDensity(density: EpgDensity) = viewModelScope.launch { settingsStore.setEpgDensity(density) }
+    fun setShowChannelLogos(show: Boolean) = viewModelScope.launch { settingsStore.setShowChannelLogos(show) }
+    fun setShowChannelNumbers(show: Boolean) = viewModelScope.launch { settingsStore.setShowChannelNumbers(show) }
+    fun setShowCatchupBadge(show: Boolean) = viewModelScope.launch { settingsStore.setShowCatchupBadge(show) }
+    fun setEpgTimeOffset(hours: Int) = viewModelScope.launch { settingsStore.setEpgTimeOffset(hours) }
+    fun toggleHideScores() = viewModelScope.launch { settingsStore.setHideScores(!settings.value.hideScores) }
+    fun setSportsModePopups(enabled: Boolean) = viewModelScope.launch { settingsStore.setSportsModePopups(enabled) }
+    fun setAspectRatio(mode: AspectRatioMode) = viewModelScope.launch { settingsStore.setAspectRatio(mode) }
+    fun setExtraBufferMinutes(minutes: Int) = viewModelScope.launch { settingsStore.setExtraBufferMinutes(minutes) }
+    fun setCustomUserAgent(ua: String) = viewModelScope.launch { settingsStore.setCustomUserAgent(ua) }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+}

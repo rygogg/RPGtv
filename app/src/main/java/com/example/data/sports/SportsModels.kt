@@ -1,0 +1,92 @@
+package com.example.data.sports
+
+import com.example.data.local.ChannelEntity
+
+enum class EventPhase {
+    LIVE,
+    UPCOMING,
+    FINAL
+}
+
+data class CompetitorInfo(
+    val id: String,
+    val name: String,
+    val shortName: String,
+    val abbreviation: String,
+    val logoUrl: String,
+    val score: String,
+    val record: String,
+    val rank: Int? = null,
+    val isHome: Boolean = false,
+    val isWinner: Boolean = false,
+    val colorHex: String = ""
+)
+
+data class MatchedStreamOption(
+    val channel: ChannelEntity,
+    val matchReason: String,
+    val confidenceScore: Int
+)
+
+data class SportEvent(
+    val id: String,
+    val leagueId: String,
+    val leagueName: String,
+    val leagueShortName: String,
+    val espnSport: String,
+    val espnLeague: String,
+    val category: SportCategory,
+    val name: String,
+    val shortName: String,
+    val startTimeMs: Long,
+    val phase: EventPhase,
+    val statusDetail: String, // e.g., "Q3 08:14", "67'", "Top 7th", "Final", "7:30 PM ET"
+    val away: CompetitorInfo,
+    val home: CompetitorInfo,
+    val broadcasts: List<String>,
+    val venue: String,
+    val isUsaNationalMatch: Boolean = false,
+    val matchedStreams: List<MatchedStreamOption> = emptyList(),
+    val isFollowed: Boolean = false
+)
+
+data class TeamStatRow(
+    val label: String,
+    val awayValue: String,
+    val homeValue: String
+)
+
+data class KeyMatchPlay(
+    val id: String,
+    val clock: String,
+    val period: String,
+    val text: String,
+    val isScoringPlay: Boolean,
+    val teamAbbr: String = ""
+)
+
+data class LineScoreEntry(
+    val periodLabel: String,
+    val awayScore: String,
+    val homeScore: String
+)
+
+data class MatchCentreDetail(
+    val event: SportEvent,
+    val venueFull: String,
+    val attendance: String,
+    val headlineNote: String,
+    val lineScores: List<LineScoreEntry>,
+    val teamStats: List<TeamStatRow>,
+    val keyPlays: List<KeyMatchPlay>,
+    val awayLeaders: List<String>,
+    val homeLeaders: List<String>
+)
+
+data class LiveScoreAlert(
+    val eventId: String,
+    val leagueShortName: String,
+    val summaryText: String,
+    val statusDetail: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)

@@ -1,0 +1,453 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsScore
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SportsScore
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.sports.EventPhase
+import com.example.ui.multiview.MultiviewScreen
+import com.example.ui.player.VideoPlayerOverlay
+import com.example.ui.playlists.PlaylistManagerScreen
+import com.example.ui.settings.SettingsScreen
+import com.example.ui.sports.MatchCentreContent
+import com.example.ui.sports.SportsHubScreen
+import com.example.ui.theme.BroadcastNavy
+import com.example.ui.theme.BroadcastObsidian
+import com.example.ui.theme.TiviDeckTheme
+import com.example.ui.tvguide.TvGuideScreen
+
+private enum class AppDestination(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    SPORTS_HUB("sports_hub", "Sports", Icons.Filled.SportsScore, Icons.Outlined.SportsScore),
+    TV_GUIDE("tv_guide", "TV Guide", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    MULTIVIEW("multiview", "Multiview", Icons.Filled.GridView, Icons.Outlined.GridView),
+    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay),
+    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TiviDeckApp(viewModel: TiviDeckViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val allChannels by viewModel.allChannels.collectAsStateWithLifecycle()
+    val filteredChannels by viewModel.filteredChannels.collectAsStateWithLifecycle()
+    val epgPrograms by viewModel.epgPrograms.collectAsStateWithLifecycle()
+    val selectedGroupFilter by viewModel.selectedGroupFilter.collectAsStateWithLifecycle()
+    val tvSearchQuery by viewModel.tvSearchQuery.collectAsStateWithLifecycle()
+    val sportsUiState by viewModel.sportsUiState.collectAsStateWithLifecycle()
+    val followedSports by viewModel.followedSports.collectAsStateWithLifecycle()
+    val recordings by viewModel.scheduledRecordings.collectAsStateWithLifecycle()
+    val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
+    val multiviewSlots by viewModel.multiviewSlots.collectAsStateWithLifecycle()
+    val activeMultiviewAudioIndex by viewModel.activeMultiviewAudioIndex.collectAsStateWithLifecycle()
+    val liveScoreAlert by viewModel.liveScoreAlert.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val isPlaylistBusy by viewModel.isPlaylistBusy.collectAsStateWithLifecycle()
+
+    var currentTabName by rememberSaveable { mutableStateOf(AppDestination.TV_GUIDE.name) }
+    val currentTab = remember(currentTabName) { AppDestination.valueOf(currentTabName) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    val sportsChannels = remember(allChannels) {
+        allChannels.filter { viewModel.isSportsChannel(it) }
+    }
+    val liveEventsCount = remember(sportsUiState.events) {
+        sportsUiState.events.count { it.phase == EventPhase.LIVE }
+    }
+
+    // Back handler on non-home tabs returns to TV Guide
+    BackHandler(enabled = currentTab != AppDestination.TV_GUIDE && activePlayback == null && sportsUiState.activeMatchCentre == null) {
+        currentTabName = AppDestination.TV_GUIDE.name
+    }
+
+    TiviDeckTheme(accentPreset = settings.accentPreset) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BroadcastObsidian)
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavigationRail = maxWidth >= 720.dp
+
+                if (useNavigationRail) {
+                    // TiviMate-inspired TV / Tablet Left Rail layout
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        NavigationRail(
+                            containerColor = BroadcastNavy,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                                .testTag("main_nav_rail")
+                        ) {
+                            AppDestination.entries.forEach { dest ->
+                                val selected = currentTab == dest
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTabName = dest.name },
+                                    icon = {
+                                        DestinationIconWithBadge(
+                                            dest = dest,
+                                            selected = selected,
+                                            liveEventsCount = liveEventsCount,
+                                            multiviewCount = multiviewSlots.size
+                                        )
+                                    },
+                                    label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("nav_item_${dest.route}")
+                                )
+                            }
+                        }
+
+                        Scaffold(
+                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            contentWindowInsets = WindowInsets.safeDrawing,
+                            containerColor = BroadcastObsidian,
+                            modifier = Modifier.weight(1f)
+                        ) { innerPadding ->
+                            MainTabContent(
+                                currentTab = currentTab,
+                                viewModel = viewModel,
+                                filteredChannels = filteredChannels,
+                                allChannels = allChannels,
+                                sportsChannels = sportsChannels,
+                                playlists = playlists,
+                                epgPrograms = epgPrograms,
+                                settings = settings,
+                                selectedGroupFilter = selectedGroupFilter,
+                                tvSearchQuery = tvSearchQuery,
+                                sportsUiState = sportsUiState,
+                                followedSports = followedSports,
+                                recordings = recordings,
+                                multiviewSlots = multiviewSlots,
+                                activeMultiviewAudioIndex = activeMultiviewAudioIndex,
+                                isPlaylistBusy = isPlaylistBusy,
+                                onNavigateToTab = { currentTabName = it.name },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                    }
+                } else {
+                    // Compact Phone Bottom Navigation Bar layout
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        containerColor = BroadcastObsidian,
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        bottomBar = {
+                            NavigationBar(
+                                containerColor = BroadcastNavy,
+                                modifier = Modifier.testTag("main_bottom_nav")
+                            ) {
+                                AppDestination.entries.forEach { dest ->
+                                    val selected = currentTab == dest
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentTabName = dest.name },
+                                        icon = {
+                                            DestinationIconWithBadge(
+                                                dest = dest,
+                                                selected = selected,
+                                                liveEventsCount = liveEventsCount,
+                                                multiviewCount = multiviewSlots.size
+                                            )
+                                        },
+                                        label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.testTag("nav_item_${dest.route}")
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        MainTabContent(
+                            currentTab = currentTab,
+                            viewModel = viewModel,
+                            filteredChannels = filteredChannels,
+                            allChannels = allChannels,
+                            sportsChannels = sportsChannels,
+                            playlists = playlists,
+                            epgPrograms = epgPrograms,
+                            settings = settings,
+                            selectedGroupFilter = selectedGroupFilter,
+                            tvSearchQuery = tvSearchQuery,
+                            sportsUiState = sportsUiState,
+                            followedSports = followedSports,
+                            recordings = recordings,
+                            multiviewSlots = multiviewSlots,
+                            activeMultiviewAudioIndex = activeMultiviewAudioIndex,
+                            isPlaylistBusy = isPlaylistBusy,
+                            onNavigateToTab = { currentTabName = it.name },
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                    }
+                }
+            }
+
+            // Full Match Centre Bottom Sheet when opened from Sports Hub
+            if (activePlayback == null && sportsUiState.activeMatchCentre != null) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { viewModel.closeMatchCentre() },
+                    sheetState = sheetState,
+                    containerColor = BroadcastNavy,
+                    dragHandle = null
+                ) {
+                    sportsUiState.activeMatchCentre?.let { detail ->
+                        MatchCentreContent(
+                            detail = detail,
+                            isLoading = sportsUiState.isLoadingMatchCentre,
+                            hideScores = settings.hideScores,
+                            isOverlayMode = false,
+                            onClose = { viewModel.closeMatchCentre() },
+                            onWatchChannel = { ch, ev ->
+                                viewModel.closeMatchCentre()
+                                viewModel.playLiveChannel(ch, ev.shortName, ev)
+                            },
+                            onAddToMultiview = { ch -> viewModel.addToMultiview(ch) },
+                            onScheduleSingleMatch = { ev -> viewModel.scheduleMatchRecording(ev, false) },
+                            onScheduleAllTeamMatches = { ev, team -> viewModel.scheduleMatchRecording(ev, true, team) }
+                        )
+                    }
+                }
+            }
+
+            // Full-Screen Media3 Video Player Overlay (with Sports Mode + In-Player Match Centre)
+            activePlayback?.let { session ->
+                VideoPlayerOverlay(
+                    session = session,
+                    httpClient = viewModel.repository.httpClient,
+                    settings = settings,
+                    liveEvents = sportsUiState.events,
+                    liveScoreAlert = liveScoreAlert,
+                    activeMatchCentre = sportsUiState.activeMatchCentre,
+                    isLoadingMatchCentre = sportsUiState.isLoadingMatchCentre,
+                    onClose = { viewModel.closePlayer() },
+                    onChannelPrev = { viewModel.tuneAdjacentChannel(-1) },
+                    onChannelNext = { viewModel.tuneAdjacentChannel(1) },
+                    onToggleFavorite = { viewModel.toggleChannelFavorite(it) },
+                    onAddToMultiview = { ch ->
+                        viewModel.addToMultiview(ch)
+                        viewModel.closePlayer()
+                        currentTabName = AppDestination.MULTIVIEW.name
+                    },
+                    onCycleAspectRatio = { viewModel.setAspectRatio(it) },
+                    onOpenMatchCentre = { viewModel.openMatchCentre(it) },
+                    onCloseMatchCentre = { viewModel.closeMatchCentre() },
+                    onWatchChannel = { ch, ev ->
+                        viewModel.closeMatchCentre()
+                        viewModel.playLiveChannel(ch, ev.shortName, ev)
+                    },
+                    onScheduleSingleMatch = { ev -> viewModel.scheduleMatchRecording(ev, false) },
+                    onScheduleAllTeamMatches = { ev, team -> viewModel.scheduleMatchRecording(ev, true, team) },
+                    onDismissScoreAlert = { viewModel.dismissScoreAlert() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DestinationIconWithBadge(
+    dest: AppDestination,
+    selected: Boolean,
+    liveEventsCount: Int,
+    multiviewCount: Int
+) {
+    val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
+    when {
+        dest == AppDestination.SPORTS_HUB && liveEventsCount > 0 -> {
+            BadgedBox(badge = { Badge { Text(liveEventsCount.toString()) } }) {
+                Icon(icon, contentDescription = dest.label)
+            }
+        }
+        dest == AppDestination.MULTIVIEW && multiviewCount > 0 -> {
+            BadgedBox(badge = { Badge { Text(multiviewCount.toString()) } }) {
+                Icon(icon, contentDescription = dest.label)
+            }
+        }
+        else -> Icon(icon, contentDescription = dest.label)
+    }
+}
+
+@Composable
+private fun MainTabContent(
+    currentTab: AppDestination,
+    viewModel: TiviDeckViewModel,
+    filteredChannels: List<com.example.data.local.ChannelEntity>,
+    allChannels: List<com.example.data.local.ChannelEntity>,
+    sportsChannels: List<com.example.data.local.ChannelEntity>,
+    playlists: List<com.example.data.local.PlaylistEntity>,
+    epgPrograms: List<com.example.data.local.EpgProgramEntity>,
+    settings: com.example.data.local.AppSettings,
+    selectedGroupFilter: ChannelGroupFilter,
+    tvSearchQuery: String,
+    sportsUiState: SportsUiState,
+    followedSports: List<com.example.data.local.FollowedSportsItemEntity>,
+    recordings: List<com.example.data.local.ScheduledRecordingEntity>,
+    multiviewSlots: List<com.example.data.local.ChannelEntity>,
+    activeMultiviewAudioIndex: Int,
+    isPlaylistBusy: Boolean,
+    onNavigateToTab: (AppDestination) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    when (currentTab) {
+        AppDestination.TV_GUIDE -> {
+            TvGuideScreen(
+                channels = filteredChannels,
+                allChannels = allChannels,
+                playlists = playlists,
+                epgPrograms = epgPrograms,
+                settings = settings,
+                selectedFilter = selectedGroupFilter,
+                searchQuery = tvSearchQuery,
+                onSelectFilter = viewModel::selectGroupFilter,
+                onSearchChange = viewModel::updateTvSearchQuery,
+                onPlayLive = { ch, title -> viewModel.playLiveChannel(ch, title) },
+                onPlayCatchup = { ch, prog -> viewModel.playCatchupProgram(ch, prog) },
+                onToggleFavorite = viewModel::toggleChannelFavorite,
+                onAddToMultiview = { ch ->
+                    viewModel.addToMultiview(ch)
+                    onNavigateToTab(AppDestination.MULTIVIEW)
+                },
+                onNavigateToPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                modifier = modifier
+            )
+        }
+
+        AppDestination.SPORTS_HUB -> {
+            SportsHubScreen(
+                uiState = sportsUiState,
+                daySlots = viewModel.daySlots,
+                sportsChannels = sportsChannels,
+                epgPrograms = epgPrograms,
+                followedItems = followedSports,
+                settings = settings,
+                onSelectDay = viewModel::selectSportsDay,
+                onSelectCategory = viewModel::selectSportsCategory,
+                onSelectLeague = viewModel::selectSportsLeague,
+                onToggleOnlyMatched = viewModel::toggleOnlyMatchedChannels,
+                onToggleOnlyLive = viewModel::toggleOnlyLiveNow,
+                onToggleHideScores = viewModel::toggleHideScores,
+                onSearchChange = viewModel::updateSportsSearch,
+                onRefresh = viewModel::refreshSports,
+                onToggleFollowLeague = viewModel::toggleFollowLeague,
+                onToggleFollowTeam = viewModel::toggleFollowTeam,
+                onOpenMatchCentre = viewModel::openMatchCentre,
+                onWatchChannel = { ch, title, ev -> viewModel.playLiveChannel(ch, title, ev) },
+                onAddToMultiview = { ch ->
+                    viewModel.addToMultiview(ch)
+                    onNavigateToTab(AppDestination.MULTIVIEW)
+                },
+                onScheduleRecording = viewModel::scheduleMatchRecording,
+                modifier = modifier
+            )
+        }
+
+        AppDestination.MULTIVIEW -> {
+            MultiviewScreen(
+                slots = multiviewSlots,
+                activeAudioIndex = activeMultiviewAudioIndex,
+                allChannels = allChannels,
+                httpClient = viewModel.repository.httpClient,
+                userAgent = settings.customUserAgent,
+                onSelectAudioIndex = viewModel::setMultiviewAudioFocus,
+                onAddChannel = viewModel::addToMultiview,
+                onRemoveChannel = viewModel::removeFromMultiview,
+                onClearAll = viewModel::clearMultiview,
+                onExpandChannel = { ch -> viewModel.playLiveChannel(ch) },
+                modifier = modifier
+            )
+        }
+
+        AppDestination.PLAYLISTS -> {
+            PlaylistManagerScreen(
+                playlists = playlists,
+                isBusy = isPlaylistBusy,
+                onAddM3u = viewModel::addM3uPlaylist,
+                onAddXtream = viewModel::addXtreamPlaylist,
+                onAddStalker = viewModel::addStalkerPortal,
+                onSyncEpgUrl = viewModel::syncManualEpgUrl,
+                onLoadOpenDemo = viewModel::loadOpenDemoStreams,
+                onRefreshPlaylist = viewModel::refreshPlaylist,
+                onDeletePlaylist = viewModel::deletePlaylist,
+                modifier = modifier
+            )
+        }
+
+        AppDestination.SETTINGS -> {
+            SettingsScreen(
+                settings = settings,
+                recordings = recordings,
+                followedSports = followedSports,
+                onSelectAccent = viewModel::setAccentPreset,
+                onSelectEpgDensity = viewModel::setEpgDensity,
+                onToggleShowLogos = viewModel::setShowChannelLogos,
+                onToggleShowNumbers = viewModel::setShowChannelNumbers,
+                onToggleShowCatchup = viewModel::setShowCatchupBadge,
+                onChangeEpgOffset = viewModel::setEpgTimeOffset,
+                onToggleHideScores = viewModel::toggleHideScores,
+                onToggleSportsPopups = viewModel::setSportsModePopups,
+                onSelectAspectRatio = viewModel::setAspectRatio,
+                onChangeExtraBuffer = viewModel::setExtraBufferMinutes,
+                onDeleteRecording = viewModel::deleteRecording,
+                modifier = modifier
+            )
+        }
+    }
+}

@@ -1,0 +1,602 @@
+package com.example.ui.player
+
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SportsScore
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.example.R
+import com.example.data.local.AppSettings
+import com.example.data.local.AspectRatioMode
+import com.example.data.local.ChannelEntity
+import com.example.data.sports.EventPhase
+import com.example.data.sports.LiveScoreAlert
+import com.example.data.sports.MatchCentreDetail
+import com.example.data.sports.SportEvent
+import com.example.ui.PlaybackSession
+import com.example.ui.sports.MatchCentreContent
+import com.example.ui.theme.BroadcastObsidian
+import com.example.ui.theme.BroadcastSurface
+import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.StadiumEmerald
+import com.example.ui.theme.TrophyAmber
+import com.example.ui.tvguide.ChannelLogoBadge
+import com.example.ui.tvguide.QualityPill
+import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
+
+@OptIn(UnstableApi::class)
+@Composable
+fun VideoPlayerOverlay(
+    session: PlaybackSession,
+    httpClient: OkHttpClient,
+    settings: AppSettings,
+    liveEvents: List<SportEvent>,
+    liveScoreAlert: LiveScoreAlert?,
+    activeMatchCentre: MatchCentreDetail?,
+    isLoadingMatchCentre: Boolean,
+    onClose: () -> Unit,
+    onChannelPrev: () -> Unit,
+    onChannelNext: () -> Unit,
+    onToggleFavorite: (ChannelEntity) -> Unit,
+    onAddToMultiview: (ChannelEntity) -> Unit,
+    onCycleAspectRatio: (AspectRatioMode) -> Unit,
+    onOpenMatchCentre: (SportEvent) -> Unit,
+    onCloseMatchCentre: () -> Unit,
+    onWatchChannel: (ChannelEntity, SportEvent) -> Unit,
+    onScheduleSingleMatch: (SportEvent) -> Unit,
+    onScheduleAllTeamMatches: (SportEvent, String) -> Unit,
+    onDismissScoreAlert: () -> Unit
+) {
+    val context = LocalContext.current
+    var showControls by remember { mutableStateOf(true) }
+    var showSportsTicker by remember { mutableStateOf(settings.sportsModePopups) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+
+    BackHandler {
+        if (activeMatchCentre != null) {
+            onCloseMatchCentre()
+        } else {
+            onClose()
+        }
+    }
+
+    val exoPlayer = remember(context) {
+        val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
+            .setUserAgent(settings.customUserAgent)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+    }
+
+    LaunchedEffect(session.streamUrl) {
+        playbackError = null
+        isBuffering = true
+        exoPlayer.setMediaItem(MediaItem.fromUri(session.streamUrl))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                playbackError = error.localizedMessage ?: "Stream unavailable or offline"
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Auto-hide controls after 6 seconds while playing
+    LaunchedEffect(showControls, isPlaying, activeMatchCentre) {
+        if (showControls && isPlaying && activeMatchCentre == null) {
+            delay(6000L)
+            showControls = false
+        }
+    }
+
+    // Auto-dismiss live score popup after 7s
+    LaunchedEffect(liveScoreAlert) {
+        if (liveScoreAlert != null) {
+            delay(7000L)
+            onDismissScoreAlert()
+        }
+    }
+
+    val resizeMode = when (settings.aspectRatioMode) {
+        AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        AspectRatioMode.RATIO_16_9 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        AspectRatioMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyUp) {
+                    when (ev.key) {
+                        Key.ChannelUp, Key.PageUp -> {
+                            onChannelPrev(); true
+                        }
+                        Key.ChannelDown, Key.PageDown -> {
+                            onChannelNext(); true
+                        }
+                        Key.MediaPlayPause, Key.Spacebar -> {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            showControls = true
+                            true
+                        }
+                        Key.Info -> {
+                            showControls = !showControls; true
+                        }
+                        else -> false
+                    }
+                } else false
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { showControls = !showControls }
+            .testTag("full_video_player")
+    ) {
+        val isWide = maxWidth >= 700.dp
+
+        // Media3 Surface View
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    player = exoPlayer
+                    this.resizeMode = resizeMode
+                }
+            },
+            update = { view ->
+                view.player = exoPlayer
+                view.resizeMode = resizeMode
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Buffering or Error indicator
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        } else if (playbackError != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = BroadcastObsidian.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Stream Playback Issue", style = MaterialTheme.typography.titleMedium, color = LiveCrimson)
+                    Text(
+                        text = playbackError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Sports Mode Live Score Popup Banner (IPTV Deck signature!)
+        AnimatedVisibility(
+            visible = liveScoreAlert != null && !settings.hideScores,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .safeDrawingPadding()
+                .padding(top = 64.dp, end = 16.dp)
+        ) {
+            liveScoreAlert?.let { alert ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = BroadcastObsidian.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .border(1.5.dp, StadiumEmerald, RoundedCornerShape(12.dp))
+                        .clickable { onDismissScoreAlert() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(LiveCrimson)
+                        )
+                        Column {
+                            Text(
+                                text = "SCORE UPDATE • ${alert.leagueShortName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StadiumEmerald
+                            )
+                            Text(
+                                text = "${alert.summaryText} (${alert.statusDetail})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // TiviMate-Style Translucent OSD Controls
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.82f),
+                                Color.Transparent,
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+                    .safeDrawingPadding()
+            ) {
+                // Top OSD Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("player_back_btn")) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = Color.White
+                        )
+                    }
+                    ChannelLogoBadge(channel = session.channel, modifier = Modifier.size(38.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = if (session.isCatchup) MaterialTheme.colorScheme.primary else LiveCrimson
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    if (session.isCatchup) {
+                                        Icon(Icons.Filled.History, contentDescription = null, tint = Color.Black, modifier = Modifier.size(11.dp))
+                                    }
+                                    Text(
+                                        text = if (session.isCatchup) "CATCH-UP" else "LIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (session.isCatchup) Color.Black else Color.White
+                                    )
+                                }
+                            }
+                            Text(
+                                text = session.programTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            QualityPill(tag = session.channel.qualityTag)
+                        }
+                        Text(
+                            text = session.programSubtitle.ifBlank { session.channel.name },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Sports Mode Ticker Toggle
+                    IconButton(
+                        onClick = { showSportsTicker = !showSportsTicker },
+                        modifier = Modifier.testTag("player_sports_mode_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SportsScore,
+                            contentDescription = stringResource(R.string.cd_sports_mode),
+                            tint = if (showSportsTicker) StadiumEmerald else Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+
+                    // Match Centre In-Player Button
+                    val targetEvent = session.associatedEvent ?: liveEvents.firstOrNull { it.phase == EventPhase.LIVE } ?: liveEvents.firstOrNull()
+                    if (targetEvent != null) {
+                        IconButton(
+                            onClick = {
+                                if (activeMatchCentre != null) onCloseMatchCentre() else onOpenMatchCentre(targetEvent)
+                            },
+                            modifier = Modifier.testTag("player_match_centre_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Analytics,
+                                contentDescription = stringResource(R.string.cd_match_centre),
+                                tint = if (activeMatchCentre != null) MaterialTheme.colorScheme.primary else Color.White
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { onAddToMultiview(session.channel) },
+                        modifier = Modifier.testTag("player_add_multiview_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GridView,
+                            contentDescription = stringResource(R.string.cd_add_multiview),
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                // Bottom Controls + Sports Mode Live Score Strip
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Sports Mode Live Ticker inside Player
+                    if (showSportsTicker && liveEvents.isNotEmpty() && !settings.hideScores) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("player_live_scores_ticker")
+                        ) {
+                            items(liveEvents.take(10), key = { it.id }) { ev ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = BroadcastSurface.copy(alpha = 0.88f),
+                                    modifier = Modifier
+                                        .border(
+                                            1.dp,
+                                            if (ev.phase == EventPhase.LIVE) LiveCrimson.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.15f),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { onOpenMatchCentre(ev) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = ev.leagueShortName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "${ev.away.abbreviation} ${ev.away.score} - ${ev.home.score} ${ev.home.abbreviation}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = ev.statusDetail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (ev.phase == EventPhase.LIVE) LiveCrimson else Color.White.copy(alpha = 0.65f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Transport & Channel Zapping Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onChannelPrev, modifier = Modifier.testTag("player_ch_prev")) {
+                                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = Color.White)
+                            }
+                            IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) }) {
+                                Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = Color.White)
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                IconButton(
+                                    onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                    modifier = Modifier.testTag("player_play_pause_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_play_pause),
+                                        tint = Color.Black
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) }) {
+                                Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
+                            }
+                            IconButton(onClick = onChannelNext, modifier = Modifier.testTag("player_ch_next")) {
+                                Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    val modes = AspectRatioMode.entries
+                                    val next = modes[(modes.indexOf(settings.aspectRatioMode) + 1) % modes.size]
+                                    onCycleAspectRatio(next)
+                                },
+                                modifier = Modifier.testTag("player_aspect_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AspectRatio,
+                                    contentDescription = stringResource(R.string.cd_aspect_ratio),
+                                    tint = Color.White
+                                )
+                            }
+                            Text(
+                                text = settings.aspectRatioMode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.8f)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            IconButton(onClick = { onToggleFavorite(session.channel) }) {
+                                Icon(
+                                    imageVector = if (session.channel.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = stringResource(R.string.cd_favorite_toggle),
+                                    tint = if (session.channel.isFavorite) TrophyAmber else Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // In-Player Match Centre Overlay Drawer (IPTV Deck signature!)
+        AnimatedVisibility(
+            visible = activeMatchCentre != null,
+            enter = slideInHorizontally { it },
+            exit = slideOutHorizontally { it },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .safeDrawingPadding()
+                .then(
+                    if (isWide) Modifier.width(400.dp).fillMaxHeight()
+                    else Modifier.fillMaxWidth().fillMaxHeight(0.75f).align(Alignment.BottomCenter)
+                )
+        ) {
+            activeMatchCentre?.let { detail ->
+                MatchCentreContent(
+                    detail = detail,
+                    isLoading = isLoadingMatchCentre,
+                    hideScores = settings.hideScores,
+                    isOverlayMode = true,
+                    onClose = onCloseMatchCentre,
+                    onWatchChannel = onWatchChannel,
+                    onAddToMultiview = onAddToMultiview,
+                    onScheduleSingleMatch = onScheduleSingleMatch,
+                    onScheduleAllTeamMatches = onScheduleAllTeamMatches
+                )
+            }
+        }
+    }
+}
