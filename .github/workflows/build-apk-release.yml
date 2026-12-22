@@ -24,11 +24,6 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "9.3.1"
-
       - name: Accept Android SDK licenses
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -76,13 +71,16 @@ jobs:
             printf "TRAKT_CLIENT_ID=\nTRAKT_CLIENT_SECRET=\n" > .env
           fi
 
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
       - name: Build RPGtv APK
         run: |
           VERSION_CODE="${{ github.run_number }}"
           VERSION_NAME="1.0.${{ github.run_number }}"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "TAG_NAME=v$VERSION_NAME" >> "$GITHUB_ENV"
-          gradle :app:assembleDebug \
+          ./gradlew :app:assembleDebug \
             -PappVersionCode="$VERSION_CODE" \
             -PappVersionName="$VERSION_NAME" \
             --no-daemon \
