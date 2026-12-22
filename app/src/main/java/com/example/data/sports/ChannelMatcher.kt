@@ -5,17 +5,20 @@ import com.example.data.local.EpgProgramEntity
 import java.util.Locale
 
 /**
- * IPTV Deck-style "Which Channel Has It?" automatic matcher.
- * Cross-references live sports events & broadcast networks strictly against the channels and EPG
- * programs inside the user's loaded playlists. Never injects phantom channels.
+ * High-performance IPTV Deck-style "Which Channel Has It?" automatic matcher.
+ * Pre-indexes channels and EPG programs once without per-loop Regex compilation so matching
+ * hundreds of sports events against large playlists runs in milliseconds on Dispatchers.Default.
  */
 object ChannelMatcher {
+
+    private val bracketRegex = Regex("""\[[^\]]*]""")
+    private val nonAlnumRegex = Regex("""[^a-z0-9+]+""")
 
     private val networkAliases: Map<String, List<String>> = mapOf(
         "espn" to listOf("espn", "espn hd", "espn fhd", "espn 4k"),
         "espn2" to listOf("espn2", "espn 2"),
         "espnu" to listOf("espnu", "espn u"),
-        "espn+" to listOf("espn+", "espn plus", "espn plus"),
+        "espn+" to listOf("espn+", "espn plus"),
         "abc" to listOf("abc", "wabc", "kabc"),
         "cbs" to listOf("cbs", "wcbs", "kcbs"),
         "cbssn" to listOf("cbssn", "cbs sports", "cbs sn"),
@@ -55,12 +58,75 @@ object ChannelMatcher {
         "tennis" to listOf("tennis channel", "tennis")
     )
 
-    fun matchEventToChannels(
-        event: SportEvent,
+    class ChannelMatchIndex(
+        val indexedChannels: List<IndexedChannel>,
+        val epgByTvg: Map<String, List<IndexedEpg>>
+    )
+
+    class IndexedChannel(
+        val channel: ChannelEntity,
+        val chNorm: String,
+        val groupNorm: String,
+        val lowerTvgId: String,
+        val isSportsGroup: Boolean,
+        val qualityBoost: Int
+    )
+
+    class IndexedEpg(
+        val title: String,
+        val titleNorm: String,
+        val startTimeMs: Long,
+        val endTimeMs: Long
+    )
+
+    fun buildIndex(
         channels: List<ChannelEntity>,
         epgPrograms: List<EpgProgramEntity>
+    ): ChannelMatchIndex {
+        val indexedChannels = channels.map { ch ->
+            val groupNorm = normalize(ch.groupTitle)
+            val isSportsGroup = groupNorm.contains("sport") || groupNorm.contains("soccer") ||
+                groupNorm.contains("football") || groupNorm.contains("basketball") ||
+                groupNorm.contains("baseball") || groupNorm.contains("college") ||
+                groupNorm.contains("nfl") || groupNorm.contains("nba") || groupNorm.contains("mlb")
+            val qualityBoost = when (ch.qualityTag) {
+                "4K" -> 6
+                "FHD" -> 4
+                "HD" -> 2
+                else -> 0
+            }
+            IndexedChannel(
+                channel = ch,
+                chNorm = normalize("${ch.name} ${ch.tvgName}"),
+                groupNorm = groupNorm,
+                lowerTvgId = ch.tvgId.lowercase(Locale.US),
+                isSportsGroup = isSportsGroup,
+                qualityBoost = qualityBoost
+            )
+        }
+
+        val epgMap = HashMap<String, MutableList<IndexedEpg>>()
+        for (prog in epgPrograms) {
+            if (prog.tvgId.isBlank()) continue
+            val key = prog.tvgId.lowercase(Locale.US)
+            epgMap.getOrPut(key) { ArrayList() }.add(
+                IndexedEpg(
+                    title = prog.title,
+                    titleNorm = normalize(prog.title),
+                    startTimeMs = prog.startTimeMs,
+                    endTimeMs = prog.endTimeMs
+                )
+            )
+        }
+
+        return ChannelMatchIndex(indexedChannels, epgMap)
+    }
+
+    fun matchEventWithIndex(
+        event: SportEvent,
+        index: ChannelMatchIndex
     ): List<MatchedStreamOption> {
-        if (channels.isEmpty()) return emptyList()
+        if (index.indexedChannels.isEmpty()) return emptyList()
 
         val awayNorm = normalize(event.away.shortName)
         val homeNorm = normalize(event.home.shortName)
@@ -68,99 +134,88 @@ object ChannelMatcher {
         val homeFullNorm = normalize(event.home.name)
         val leagueNorm = normalize(event.leagueShortName)
 
-        // Build EPG lookup around event start time (-1h .. +4h)
         val windowStart = event.startTimeMs - 3_600_000L
         val windowEnd = event.startTimeMs + 14_400_000L
-        val relevantEpgByTvg = epgPrograms
-            .filter { it.endTimeMs >= windowStart && it.startTimeMs <= windowEnd }
-            .groupBy { it.tvgId.lowercase(Locale.US) }
 
         val broadcastsToMatch = event.broadcasts.ifEmpty {
             SportsCatalog.findById(event.leagueId)?.fallbackBroadcastHints.orEmpty()
         }
+        val explicitBroadcastSet = event.broadcasts.toHashSet()
+        val preparedBroadcasts = broadcastsToMatch.map { rawNet ->
+            val netKey = rawNet.lowercase(Locale.US).trim()
+            val aliases = networkAliases[netKey] ?: listOf(normalize(netKey))
+            Triple(rawNet, explicitBroadcastSet.contains(rawNet), aliases)
+        }
 
-        val matches = mutableListOf<MatchedStreamOption>()
+        val matches = ArrayList<MatchedStreamOption>(8)
 
-        for (channel in channels) {
-            val chNorm = normalize("${channel.name} ${channel.tvgName}")
-            val groupNorm = normalize(channel.groupTitle)
+        for (ic in index.indexedChannels) {
             var bestScore = 0
             var bestReason = ""
 
-            // 1. Direct team/match name match in channel title (common for PPV/ESPN+/MLS Season Pass feeds)
+            // 1. Direct team/match name match in channel title
             if (awayNorm.length >= 3 && homeNorm.length >= 3 &&
-                (chNorm.contains(awayNorm) && chNorm.contains(homeNorm))
+                ic.chNorm.contains(awayNorm) && ic.chNorm.contains(homeNorm)
             ) {
                 bestScore = 100
                 bestReason = "Direct Event Feed"
             }
 
             // 2. EPG program title match around kickoff
-            if (bestScore < 95 && channel.tvgId.isNotBlank()) {
-                val progs = relevantEpgByTvg[channel.tvgId.lowercase(Locale.US)].orEmpty()
-                for (prog in progs) {
-                    val pNorm = normalize(prog.title)
-                    val hitsAway = awayNorm.length >= 3 && (pNorm.contains(awayNorm) || pNorm.contains(awayFullNorm))
-                    val hitsHome = homeNorm.length >= 3 && (pNorm.contains(homeNorm) || pNorm.contains(homeFullNorm))
-                    if (hitsAway && hitsHome) {
-                        bestScore = 95
-                        bestReason = "EPG Match: ${prog.title}"
-                        break
-                    } else if ((hitsAway || hitsHome) && pNorm.contains(leagueNorm)) {
-                        if (bestScore < 82) {
-                            bestScore = 82
-                            bestReason = "EPG: ${prog.title}"
-                        }
-                    }
-                }
-            }
-
-            // 3. Official Broadcast Network matching against channel name
-            if (bestScore < 85 && broadcastsToMatch.isNotEmpty()) {
-                for (rawNet in broadcastsToMatch) {
-                    val netKey = rawNet.lowercase(Locale.US).trim()
-                    val aliases = networkAliases[netKey] ?: listOf(netKey)
-                    val matchedAlias = aliases.firstOrNull { alias ->
-                        tokenMatch(chNorm, normalize(alias))
-                    }
-                    if (matchedAlias != null) {
-                        val isExplicit = event.broadcasts.contains(rawNet)
-                        val score = if (isExplicit) 84 else 62
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestReason = if (isExplicit) {
-                                "Broadcast: $rawNet"
-                            } else {
-                                "Network ($rawNet)"
+            if (bestScore < 95 && ic.lowerTvgId.isNotEmpty()) {
+                val progs = index.epgByTvg[ic.lowerTvgId]
+                if (progs != null) {
+                    for (prog in progs) {
+                        if (prog.endTimeMs < windowStart || prog.startTimeMs > windowEnd) continue
+                        val pNorm = prog.titleNorm
+                        val hitsAway = awayNorm.length >= 3 && (pNorm.contains(awayNorm) || pNorm.contains(awayFullNorm))
+                        val hitsHome = homeNorm.length >= 3 && (pNorm.contains(homeNorm) || pNorm.contains(homeFullNorm))
+                        if (hitsAway && hitsHome) {
+                            bestScore = 95
+                            bestReason = "EPG Match: ${prog.title}"
+                            break
+                        } else if ((hitsAway || hitsHome) && leagueNorm.length >= 3 && pNorm.contains(leagueNorm)) {
+                            if (bestScore < 82) {
+                                bestScore = 82
+                                bestReason = "EPG: ${prog.title}"
                             }
                         }
                     }
                 }
             }
 
-            // 4. Dedicated league channel fallback (e.g., "NFL Network", "MLS", "Soccer Live")
-            if (bestScore == 0 && leagueNorm.length >= 3) {
-                val isSportsChannel = groupNorm.contains("sport") || groupNorm.contains("soccer") ||
-                    groupNorm.contains("football") || groupNorm.contains("basketball") ||
-                    groupNorm.contains("baseball") || groupNorm.contains("college")
-                if (isSportsChannel && tokenMatch(chNorm, leagueNorm)) {
-                    bestScore = 55
-                    bestReason = "${event.leagueShortName} Channel"
+            // 3. Official Broadcast Network matching against channel name
+            if (bestScore < 85 && preparedBroadcasts.isNotEmpty()) {
+                for ((rawNet, isExplicit, aliases) in preparedBroadcasts) {
+                    var matched = false
+                    for (alias in aliases) {
+                        if (tokenMatch(ic.chNorm, alias)) {
+                            matched = true
+                            break
+                        }
+                    }
+                    if (matched) {
+                        val score = if (isExplicit) 84 else 62
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestReason = if (isExplicit) "Broadcast: $rawNet" else "Network ($rawNet)"
+                        }
+                    }
                 }
             }
 
+            // 4. Dedicated league channel fallback
+            if (bestScore == 0 && leagueNorm.length >= 3 && ic.isSportsGroup && tokenMatch(ic.chNorm, leagueNorm)) {
+                bestScore = 55
+                bestReason = "${event.leagueShortName} Channel"
+            }
+
             if (bestScore > 0) {
-                val qualityBoost = when (channel.qualityTag) {
-                    "4K" -> 6
-                    "FHD" -> 4
-                    "HD" -> 2
-                    else -> 0
-                }
                 matches.add(
                     MatchedStreamOption(
-                        channel = channel,
+                        channel = ic.channel,
                         matchReason = bestReason,
-                        confidenceScore = bestScore + qualityBoost
+                        confidenceScore = bestScore + ic.qualityBoost
                     )
                 )
             }
@@ -169,22 +224,27 @@ object ChannelMatcher {
         return matches
             .distinctBy { it.channel.id }
             .sortedByDescending { it.confidenceScore }
-            .take(8)
+            .take(6)
     }
 
     private fun normalize(text: String): String {
-        return text
-            .lowercase(Locale.US)
-            .replace(Regex("""\[[^\]]*]"""), " ")
-            .replace(Regex("""[^a-z0-9+]+"""), " ")
-            .trim()
+        if (text.isBlank()) return ""
+        val lower = text.lowercase(Locale.US)
+        val noBrackets = if (lower.indexOf('[') >= 0) bracketRegex.replace(lower, " ") else lower
+        return nonAlnumRegex.replace(noBrackets, " ").trim()
     }
 
     private fun tokenMatch(haystack: String, needle: String): Boolean {
-        if (needle.isBlank()) return false
-        if (needle.length <= 3) {
-            return Regex("""(?:^|\s)${Regex.escape(needle)}(?:$|\s)""").containsMatchIn(haystack)
+        if (needle.isEmpty() || haystack.isEmpty()) return false
+        if (needle.length > 3) return haystack.contains(needle)
+        var startIdx = haystack.indexOf(needle)
+        while (startIdx >= 0) {
+            val beforeOk = startIdx == 0 || haystack[startIdx - 1] == ' '
+            val afterPos = startIdx + needle.length
+            val afterOk = afterPos == haystack.length || haystack[afterPos] == ' '
+            if (beforeOk && afterOk) return true
+            startIdx = haystack.indexOf(needle, startIdx + 1)
         }
-        return haystack.contains(needle)
+        return false
     }
 }

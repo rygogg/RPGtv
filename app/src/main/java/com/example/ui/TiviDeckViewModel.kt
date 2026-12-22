@@ -10,6 +10,7 @@ import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgDensity
 import com.example.data.local.EpgProgramEntity
 import com.example.data.local.FollowedSportsItemEntity
+import com.example.data.local.GroupCount
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.ScheduledRecordingEntity
 import com.example.data.local.SettingsDataStore
@@ -29,6 +30,9 @@ import com.example.data.updater.AppUpdateInfo
 import com.example.data.updater.GitHubUpdateChecker
 import com.example.ui.theme.AccentPreset
 import com.example.ui.trakt.TraktController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +40,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -79,7 +87,7 @@ data class ChannelGroupFilter(
 data class SportsUiState(
     val selectedDayOffset: Int = 0,
     val selectedCategory: SportCategory = SportCategory.ALL,
-    val selectedLeagueId: String? = null, // null = all leagues in category
+    val selectedLeagueId: String? = null,
     val onlyMatchedChannels: Boolean = false,
     val onlyLiveNow: Boolean = false,
     val searchQuery: String = "",
@@ -90,6 +98,7 @@ data class SportsUiState(
     val isLoadingMatchCentre: Boolean = false
 )
 
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class TiviDeckViewModel(application: Application) : AndroidViewModel(application) {
     private val db = TiviDeckDatabase.getInstance(application)
     private val settingsStore = SettingsDataStore(application)
@@ -118,19 +127,27 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         emptyList()
     )
 
-    val allChannels: StateFlow<List<ChannelEntity>> = repository.visibleChannelsFlow.stateIn(
+    val totalChannelCount: StateFlow<Int> = repository.totalChannelCountFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        0
+    )
+
+    val groupCounts: StateFlow<List<GroupCount>> = repository.groupCountsFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
     )
 
-    val favoriteChannels: StateFlow<List<ChannelEntity>> = repository.favoriteChannelsFlow.stateIn(
+    // Bounded SQL-backed channels for Multiview picker & fallback (never loads 30k rows at once)
+    val quickChannels: StateFlow<List<ChannelEntity>> = repository.observeChannelsAll(limit = 300).stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
     )
 
-    val recentChannels: StateFlow<List<ChannelEntity>> = repository.recentChannelsFlow.stateIn(
+    // Bounded SQL-backed sports/broadcast channels (instant, never scans full playlist in Kotlin)
+    val sportsChannels: StateFlow<List<ChannelEntity>> = repository.sportsChannelsFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
@@ -148,8 +165,8 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         emptyList()
     )
 
-    private val epgWindowStartMs = System.currentTimeMillis() - 6L * 3_600_000L
-    private val epgWindowEndMs = System.currentTimeMillis() + 18L * 3_600_000L
+    private val epgWindowStartMs = System.currentTimeMillis() - 4L * 3_600_000L
+    private val epgWindowEndMs = System.currentTimeMillis() + 14L * 3_600_000L
 
     val epgPrograms: StateFlow<List<EpgProgramEntity>> =
         repository.observeEpgWindow(epgWindowStartMs, epgWindowEndMs).stateIn(
@@ -158,7 +175,14 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             emptyList()
         )
 
-    // TV Guide filtering state
+    // Pre-grouped EPG map built off the main thread so TvGuide never stutters
+    val epgByTvgId: StateFlow<Map<String, List<EpgProgramEntity>>> =
+        epgPrograms
+            .map { list -> list.groupBy { it.tvgId.lowercase(Locale.US) } }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    // TV Guide filtering state — backed directly by SQL queries (smooth even with 40,000+ channels)
     private val _selectedGroupFilter = MutableStateFlow(
         ChannelGroupFilter(ChannelGroupFilterType.ALL, "All Channels")
     )
@@ -168,28 +192,28 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     val tvSearchQuery: StateFlow<String> = _tvSearchQuery.asStateFlow()
 
     val filteredChannels: StateFlow<List<ChannelEntity>> = combine(
-        allChannels,
-        favoriteChannels,
-        recentChannels,
         _selectedGroupFilter,
-        _tvSearchQuery
-    ) { all, favs, recent, filter, query ->
-        val base = when (filter.type) {
-            ChannelGroupFilterType.ALL -> all
-            ChannelGroupFilterType.FAVORITES -> favs
-            ChannelGroupFilterType.RECENT -> recent
-            ChannelGroupFilterType.SPORTS_ONLY -> all.filter { isSportsChannel(it) }
-            ChannelGroupFilterType.CATCHUP_ONLY -> all.filter { it.catchupDays > 0 || it.catchupType.isNotBlank() }
-            ChannelGroupFilterType.PLAYLIST -> all.filter { it.playlistId.toString() == filter.value }
-            ChannelGroupFilterType.CATEGORY -> all.filter { it.groupTitle.equals(filter.value, ignoreCase = true) }
+        _tvSearchQuery.debounce(160L)
+    ) { filter, query -> filter to query.trim() }
+        .flatMapLatest { (filter, q) ->
+            if (q.isNotEmpty()) {
+                repository.observeSearchChannels(q, limit = 300)
+            } else {
+                when (filter.type) {
+                    ChannelGroupFilterType.ALL -> repository.observeChannelsAll(limit = 400)
+                    ChannelGroupFilterType.FAVORITES -> repository.favoriteChannelsFlow
+                    ChannelGroupFilterType.RECENT -> repository.recentChannelsFlow
+                    ChannelGroupFilterType.SPORTS_ONLY -> repository.sportsChannelsFlow
+                    ChannelGroupFilterType.CATCHUP_ONLY -> repository.observeCatchupChannels(limit = 400)
+                    ChannelGroupFilterType.PLAYLIST -> {
+                        val pid = filter.value.toLongOrNull() ?: -1L
+                        repository.observeChannelsByPlaylist(pid, limit = 400)
+                    }
+                    ChannelGroupFilterType.CATEGORY -> repository.observeChannelsByGroup(filter.value, limit = 400)
+                }
+            }
         }
-        val q = query.trim().lowercase(Locale.US)
-        if (q.isEmpty()) base else base.filter {
-            it.name.lowercase(Locale.US).contains(q) ||
-                it.groupTitle.lowercase(Locale.US).contains(q) ||
-                it.tvgName.lowercase(Locale.US).contains(q)
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Playback & Multiview
     private val _activePlayback = MutableStateFlow<PlaybackSession?>(null)
@@ -201,7 +225,7 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     private val _activeMultiviewAudioIndex = MutableStateFlow(0)
     val activeMultiviewAudioIndex: StateFlow<Int> = _activeMultiviewAudioIndex.asStateFlow()
 
-    // Sports Hub state
+    // Sports Hub state — runs channel matching strictly on Dispatchers.Default!
     val daySlots: List<DaySlot> = buildDaySlots()
 
     private val _rawSportsEvents = MutableStateFlow<List<SportEvent>>(emptyList())
@@ -209,11 +233,16 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     val sportsUiState: StateFlow<SportsUiState> = combine(
         _sportsUiState,
         _rawSportsEvents,
-        allChannels,
+        sportsChannels,
         epgPrograms,
         followedSports
     ) { ui, rawEvents, channels, epg, followed ->
-        val followedIds = followed.map { it.id }.toSet()
+        val followedIds = followed.map { it.id }.toHashSet()
+        val matchIndex = if (rawEvents.isNotEmpty() && channels.isNotEmpty()) {
+            ChannelMatcher.buildIndex(channels, epg)
+        } else {
+            null
+        }
         val enriched = rawEvents.map { ev ->
             val awayFollowKey = "team:${ev.leagueId}:${ev.away.id}"
             val homeFollowKey = "team:${ev.leagueId}:${ev.home.id}"
@@ -221,7 +250,11 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             val isFollowed = followedIds.contains(awayFollowKey) ||
                 followedIds.contains(homeFollowKey) ||
                 followedIds.contains(leagueFollowKey)
-            val matches = ChannelMatcher.matchEventToChannels(ev, channels, epg)
+            val matches = if (matchIndex != null) {
+                ChannelMatcher.matchEventWithIndex(ev, matchIndex)
+            } else {
+                emptyList()
+            }
             ev.copy(matchedStreams = matches, isFollowed = isFollowed)
         }
 
@@ -246,14 +279,16 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             )
 
         ui.copy(events = filtered)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SportsUiState())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SportsUiState())
 
     // Live score alert popups for Sports Mode in Player
     private val _liveScoreAlert = MutableStateFlow<LiveScoreAlert?>(null)
     val liveScoreAlert: StateFlow<LiveScoreAlert?> = _liveScoreAlert.asStateFlow()
     private val previousScoresByEventId = mutableMapOf<String, String>()
 
-    // Transient UI status messages (playlist import feedback, etc.)
+    // Transient UI status messages
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -272,12 +307,12 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     private var sportsFetchJob: Job? = null
     private var livePollJob: Job? = null
+    private var backgroundEpgJob: Job? = null
 
     init {
         viewModelScope.launch {
             repository.ensureStarterPlaylistIfEmpty()
-            // Auto-populate first 2 sports channels into Multiview for instant preview readiness
-            val initialChannels = repository.getAllVisibleChannelsOnce()
+            val initialChannels = repository.getFirstVisibleChannelsOnce(limit = 4)
             if (_multiviewSlots.value.isEmpty() && initialChannels.size >= 2) {
                 _multiviewSlots.value = initialChannels.take(2)
             }
@@ -313,16 +348,6 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         EventPhase.LIVE -> 0
         EventPhase.UPCOMING -> 1
         EventPhase.FINAL -> 2
-    }
-
-    fun isSportsChannel(channel: ChannelEntity): Boolean {
-        val hay = "${channel.groupTitle} ${channel.name} ${channel.tvgName}".lowercase(Locale.US)
-        val keywords = listOf(
-            "sport", "espn", "fox sports", "fs1", "fs2", "nfl", "nba", "wnba", "mlb", "mls",
-            "nhl", "soccer", "football", "basketball", "baseball", "softball", "volleyball",
-            "btn", "sec", "acc", "cbssn", "tnt", "tbs", "sky sports", "bein", "tudn", "tennis", "golf", "ufc"
-        )
-        return keywords.any { hay.contains(it) }
     }
 
     // --- TV Guide & Channel Actions ---
@@ -381,14 +406,14 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     fun tuneAdjacentChannel(delta: Int) {
         val current = _activePlayback.value?.channel ?: return
-        val list = filteredChannels.value.ifEmpty { allChannels.value }
+        val list = filteredChannels.value.ifEmpty { quickChannels.value }
         if (list.isEmpty()) return
         val idx = list.indexOfFirst { it.id == current.id }
         val nextIdx = if (idx < 0) 0 else (idx + delta + list.size) % list.size
         val nextCh = list[nextIdx]
         val now = System.currentTimeMillis()
-        val currentProg = epgPrograms.value.firstOrNull {
-            it.tvgId.equals(nextCh.tvgId, ignoreCase = true) && it.startTimeMs <= now && it.endTimeMs >= now
+        val currentProg = epgByTvgId.value[nextCh.tvgId.lowercase(Locale.US)]?.firstOrNull {
+            it.startTimeMs <= now && it.endTimeMs >= now
         }
         playLiveChannel(nextCh, currentProg?.title.orEmpty())
     }
@@ -483,7 +508,6 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             try {
                 val fetched = repository.fetchSportsForDate(leaguesToFetch, dateKey, forceRefresh)
                 _rawSportsEvents.value = fetched
-                // Seed score tracker for Sports Mode alerts
                 fetched.filter { it.phase == EventPhase.LIVE }.forEach { ev ->
                     previousScoresByEventId.putIfAbsent(ev.id, "${ev.away.score}-${ev.home.score}")
                 }
@@ -518,7 +542,6 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             val detail = repository.fetchMatchCentre(event)
-            // Keep latest matched streams on the event
             val enrichedEvent = sportsUiState.value.events.find { it.id == event.id } ?: event
             _sportsUiState.update {
                 it.copy(
@@ -640,14 +663,32 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     // --- Playlist & EPG Management ---
 
+    private fun launchEpgSyncInBackground(epgUrl: String) {
+        if (!epgUrl.startsWith("http", ignoreCase = true)) return
+        backgroundEpgJob?.cancel()
+        backgroundEpgJob = viewModelScope.launch {
+            val res = repository.syncEpgFromUrl(epgUrl, settings.value.customUserAgent)
+            res.onSuccess { count ->
+                if (count > 0) {
+                    _statusMessage.value = "EPG updated ($count programs)"
+                }
+            }
+        }
+    }
+
     fun addM3uPlaylist(name: String, urlOrContent: String, epgUrl: String) {
         viewModelScope.launch {
             _isPlaylistBusy.value = true
             val result = repository.addM3uPlaylist(name, urlOrContent, epgUrl, settings.value.customUserAgent)
             _isPlaylistBusy.value = false
-            _statusMessage.value = result.fold(
-                onSuccess = { count -> "Loaded $count channels into \"$name\"" },
-                onFailure = { err -> "Failed to load M3U: ${err.message}" }
+            result.fold(
+                onSuccess = { outcome ->
+                    _statusMessage.value = "Loaded ${outcome.channelCount} channels into \"$name\""
+                    launchEpgSyncInBackground(outcome.epgUrl)
+                },
+                onFailure = { err ->
+                    _statusMessage.value = "Failed to load M3U: ${err.message}"
+                }
             )
         }
     }
@@ -657,9 +698,14 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             _isPlaylistBusy.value = true
             val result = repository.addXtreamPlaylist(name, serverUrl, username, password, settings.value.customUserAgent)
             _isPlaylistBusy.value = false
-            _statusMessage.value = result.fold(
-                onSuccess = { count -> "Connected Xtream Codes: $count live channels loaded" },
-                onFailure = { err -> "Xtream error: ${err.message}" }
+            result.fold(
+                onSuccess = { outcome ->
+                    _statusMessage.value = "Connected Xtream Codes: ${outcome.channelCount} live channels loaded"
+                    launchEpgSyncInBackground(outcome.epgUrl)
+                },
+                onFailure = { err ->
+                    _statusMessage.value = "Xtream error: ${err.message}"
+                }
             )
         }
     }
@@ -693,9 +739,14 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             _isPlaylistBusy.value = true
             val res = repository.refreshPlaylist(playlist, settings.value.customUserAgent)
             _isPlaylistBusy.value = false
-            _statusMessage.value = res.fold(
-                onSuccess = { "Refreshed ${playlist.name} ($it channels)" },
-                onFailure = { "Refresh failed: ${it.message}" }
+            res.fold(
+                onSuccess = { outcome ->
+                    _statusMessage.value = "Refreshed ${playlist.name} (${outcome.channelCount} channels)"
+                    launchEpgSyncInBackground(outcome.epgUrl)
+                },
+                onFailure = { err ->
+                    _statusMessage.value = "Refresh failed: ${err.message}"
+                }
             )
         }
     }
@@ -708,10 +759,12 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             _isPlaylistBusy.value = false
             _statusMessage.value = res.fold(
                 onSuccess = { "Synced $it XMLTV programs" },
-                onFailure = { "EPG sync failed: ${it.message}" }
+                onFailure = { "EPG sync failed: ${errMsg(it)}" }
             )
         }
     }
+
+    private fun errMsg(t: Throwable): String = t.message ?: "Unknown error"
 
     fun deletePlaylist(playlist: PlaylistEntity) {
         viewModelScope.launch {

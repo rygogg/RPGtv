@@ -367,17 +367,14 @@ private fun MultiviewTile(
                 color = if (isAudioActive) StadiumEmerald else MaterialTheme.colorScheme.outlineVariant,
                 shape = RoundedCornerShape(12.dp)
             )
-            .tvRemoteFocusable(
-                shape = RoundedCornerShape(12.dp),
-                selected = isAudioActive,
-                onClick = onFocusAudio
-            )
             .testTag("multiview_tile_${channel.id}")
     ) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     this.player = player
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
@@ -391,15 +388,22 @@ private fun MultiviewTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(Color.Black.copy(alpha = 0.65f))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .tvRemoteFocusable(
+                        shape = RoundedCornerShape(8.dp),
+                        selected = isAudioActive,
+                        onClick = onFocusAudio
+                    )
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 Icon(
                     imageVector = if (isAudioActive) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,

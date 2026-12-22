@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -29,7 +31,6 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,7 +55,9 @@ import com.example.R
 import com.example.data.local.PlaylistEntity
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.BroadcastSurface
+import com.example.ui.theme.BroadcastSurfaceElevated
 import com.example.ui.theme.StadiumEmerald
+import com.example.ui.theme.tvFocusRing
 import com.example.ui.theme.tvRemoteFocusable
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -89,6 +93,7 @@ fun PlaylistManagerScreen(
     var stalkerUrl by remember { mutableStateOf("") }
     var stalkerMac by remember { mutableStateOf("00:1A:79:") }
     var manualEpgUrl by remember { mutableStateOf("") }
+    val dateFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
 
     LazyColumn(
         modifier = modifier
@@ -110,13 +115,23 @@ fun PlaylistManagerScreen(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = "Add your M3U, Xtream Codes, or Stalker playlists. Sports Hub auto-matches games strictly to channels you load here.",
+                        text = "Add your M3U, Xtream Codes, or Stalker playlists. Large provider lineups stream in memory-safe batches.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (isBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        Text(
+                            text = "Importing...",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -144,12 +159,33 @@ fun PlaylistManagerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AddPlaylistTab.entries.forEach { tab ->
-                            FilterChip(
-                                selected = activeTab == tab,
-                                onClick = { activeTab = tab },
-                                label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                modifier = Modifier.weight(1f)
-                            )
+                            val isSelected = activeTab == tab
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else BroadcastSurfaceElevated,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .tvRemoteFocusable(
+                                        shape = RoundedCornerShape(10.dp),
+                                        selected = isSelected,
+                                        onClick = { activeTab = tab }
+                                    )
+                                    .testTag("playlist_tab_${tab.name.lowercase(Locale.US)}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -161,6 +197,7 @@ fun PlaylistManagerScreen(
                                 label = { Text("Playlist Name") },
                                 placeholder = { Text("e.g., Home IPTV") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 modifier = Modifier.fillMaxWidth().testTag("m3u_name_input")
                             )
                             OutlinedTextField(
@@ -169,7 +206,8 @@ fun PlaylistManagerScreen(
                                 label = { Text("M3U / M3U8 URL or Paste Raw #EXTM3U") },
                                 placeholder = { Text("https://provider.example/playlist.m3u8") },
                                 leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
-                                maxLines = 4,
+                                maxLines = 3,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 modifier = Modifier.fillMaxWidth().testTag("m3u_url_input")
                             )
                             OutlinedTextField(
@@ -177,6 +215,7 @@ fun PlaylistManagerScreen(
                                 onValueChange = { epgInput = it },
                                 label = { Text("Optional XMLTV EPG URL (.xml or .xml.gz)") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Row(
@@ -193,7 +232,10 @@ fun PlaylistManagerScreen(
                                         }
                                     },
                                     enabled = !isBusy && m3uInput.isNotBlank(),
-                                    modifier = Modifier.weight(1f).testTag("add_m3u_submit_btn")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusRing(RoundedCornerShape(24.dp))
+                                        .testTag("add_m3u_submit_btn")
                                 ) {
                                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -202,7 +244,9 @@ fun PlaylistManagerScreen(
                                 OutlinedButton(
                                     onClick = onLoadOpenDemo,
                                     enabled = !isBusy,
-                                    modifier = Modifier.testTag("load_demo_streams_btn")
+                                    modifier = Modifier
+                                        .tvFocusRing(RoundedCornerShape(24.dp))
+                                        .testTag("load_demo_streams_btn")
                                 ) {
                                     Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -218,6 +262,7 @@ fun PlaylistManagerScreen(
                                 label = { Text("Playlist Name") },
                                 placeholder = { Text("e.g., Xtream Live") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -226,6 +271,7 @@ fun PlaylistManagerScreen(
                                 label = { Text("Server URL") },
                                 placeholder = { Text("http://server.example:8080") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 modifier = Modifier.fillMaxWidth().testTag("xtream_server_input")
                             )
                             Row(
@@ -237,6 +283,7 @@ fun PlaylistManagerScreen(
                                     onValueChange = { xtreamUser = it },
                                     label = { Text("Username") },
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     modifier = Modifier.weight(1f).testTag("xtream_user_input")
                                 )
                                 OutlinedTextField(
@@ -245,6 +292,7 @@ fun PlaylistManagerScreen(
                                     label = { Text("Password") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     modifier = Modifier.weight(1f).testTag("xtream_pass_input")
                                 )
                             }
@@ -264,7 +312,10 @@ fun PlaylistManagerScreen(
                                     }
                                 },
                                 enabled = !isBusy && xtreamServer.isNotBlank() && xtreamUser.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth().testTag("add_xtream_submit_btn")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(RoundedCornerShape(24.dp))
+                                    .testTag("add_xtream_submit_btn")
                             ) {
                                 Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -278,6 +329,7 @@ fun PlaylistManagerScreen(
                                 onValueChange = { name = it },
                                 label = { Text("Portal Name") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -286,6 +338,7 @@ fun PlaylistManagerScreen(
                                 label = { Text("Portal URL") },
                                 placeholder = { Text("http://portal.example/c/") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -293,6 +346,7 @@ fun PlaylistManagerScreen(
                                 onValueChange = { stalkerMac = it },
                                 label = { Text("MAC Address") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -304,7 +358,10 @@ fun PlaylistManagerScreen(
                                     }
                                 },
                                 enabled = !isBusy && stalkerUrl.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth().testTag("add_stalker_submit_btn")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(RoundedCornerShape(24.dp))
+                                    .testTag("add_stalker_submit_btn")
                             ) {
                                 Icon(Icons.Filled.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -320,6 +377,7 @@ fun PlaylistManagerScreen(
                                 placeholder = { Text("https://epg.example/guide.xml.gz") },
                                 leadingIcon = { Icon(Icons.Filled.RssFeed, contentDescription = null) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 modifier = Modifier.fillMaxWidth().testTag("manual_epg_url_input")
                             )
                             Button(
@@ -328,7 +386,10 @@ fun PlaylistManagerScreen(
                                     manualEpgUrl = ""
                                 },
                                 enabled = !isBusy && manualEpgUrl.startsWith("http", ignoreCase = true),
-                                modifier = Modifier.fillMaxWidth().testTag("sync_epg_submit_btn")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(RoundedCornerShape(24.dp))
+                                    .testTag("sync_epg_submit_btn")
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -366,17 +427,13 @@ fun PlaylistManagerScreen(
             }
         } else {
             items(playlists, key = { it.id }) { pl ->
-                val dateFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
+                // Non-focusable card container so Refresh & Delete buttons are cleanly D-pad reachable without focus traps!
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = BroadcastSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-                        .tvRemoteFocusable(
-                            shape = RoundedCornerShape(14.dp),
-                            onClick = { onRefreshPlaylist(pl) }
-                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -430,7 +487,9 @@ fun PlaylistManagerScreen(
                         IconButton(
                             onClick = { onRefreshPlaylist(pl) },
                             enabled = !isBusy,
-                            modifier = Modifier.testTag("refresh_playlist_${pl.id}")
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("refresh_playlist_${pl.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
@@ -441,7 +500,9 @@ fun PlaylistManagerScreen(
                         IconButton(
                             onClick = { onDeletePlaylist(pl) },
                             enabled = !isBusy,
-                            modifier = Modifier.testTag("delete_playlist_${pl.id}")
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("delete_playlist_${pl.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Delete,

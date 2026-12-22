@@ -2,15 +2,25 @@ package com.example.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LiveTv
@@ -28,14 +38,14 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -45,12 +55,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.ChannelEntity
+import com.example.data.local.EpgProgramEntity
+import com.example.data.local.GroupCount
 import com.example.data.sports.EventPhase
 import com.example.data.trakt.TraktSession
 import com.example.data.updater.AppUpdateInfo
@@ -64,7 +83,9 @@ import com.example.ui.sports.SportsHubScreen
 import com.example.ui.splash.RpgtvSplashOverlay
 import com.example.ui.theme.BroadcastNavy
 import com.example.ui.theme.BroadcastObsidian
+import com.example.ui.theme.BroadcastSurface
 import com.example.ui.theme.TiviDeckTheme
+import com.example.ui.theme.tvRemoteFocusable
 import com.example.ui.trakt.TraktHubScreen
 import com.example.ui.trakt.TraktUiState
 import com.example.ui.tvguide.TvGuideScreen
@@ -89,9 +110,13 @@ private enum class AppDestination(
 fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val allChannels by viewModel.allChannels.collectAsStateWithLifecycle()
+    val totalChannelCount by viewModel.totalChannelCount.collectAsStateWithLifecycle()
+    val groupCounts by viewModel.groupCounts.collectAsStateWithLifecycle()
+    val quickChannels by viewModel.quickChannels.collectAsStateWithLifecycle()
+    val sportsChannels by viewModel.sportsChannels.collectAsStateWithLifecycle()
     val filteredChannels by viewModel.filteredChannels.collectAsStateWithLifecycle()
     val epgPrograms by viewModel.epgPrograms.collectAsStateWithLifecycle()
+    val epgByTvgId by viewModel.epgByTvgId.collectAsStateWithLifecycle()
     val selectedGroupFilter by viewModel.selectedGroupFilter.collectAsStateWithLifecycle()
     val tvSearchQuery by viewModel.tvSearchQuery.collectAsStateWithLifecycle()
     val sportsUiState by viewModel.sportsUiState.collectAsStateWithLifecycle()
@@ -112,6 +137,11 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     var currentTabName by rememberSaveable { mutableStateOf(AppDestination.TV_GUIDE.name) }
     val currentTab = remember(currentTabName) { AppDestination.valueOf(currentTabName) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var isNavRailFocused by remember { mutableStateOf(false) }
+
+    val navRailRequesters = remember {
+        AppDestination.entries.associateWith { FocusRequester() }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
@@ -121,15 +151,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
         }
     }
 
-    val sportsChannels = remember(allChannels) {
-        allChannels.filter { viewModel.isSportsChannel(it) }
-    }
     val liveEventsCount = remember(sportsUiState.events) {
         sportsUiState.events.count { it.phase == EventPhase.LIVE }
-    }
-
-    BackHandler(enabled = currentTab != AppDestination.TV_GUIDE && activePlayback == null && sportsUiState.activeMatchCentre == null) {
-        currentTabName = AppDestination.TV_GUIDE.name
     }
 
     TiviDeckTheme(accentPreset = settings.accentPreset) {
@@ -141,34 +164,41 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavigationRail = maxWidth >= 720.dp
 
+                // Give Android TV remote immediate visible focus on the left rail once splash ends
+                LaunchedEffect(showSplash, useNavigationRail) {
+                    if (!showSplash && useNavigationRail) {
+                        runCatching { navRailRequesters[currentTab]?.requestFocus() }
+                    }
+                }
+
+                // TiviMate-style TV Back behavior: Back inside a screen jumps cleanly to the left Navigation Rail!
+                BackHandler(
+                    enabled = activePlayback == null &&
+                        sportsUiState.activeMatchCentre == null &&
+                        !showSplash &&
+                        (
+                            (useNavigationRail && !isNavRailFocused) ||
+                                (!useNavigationRail && currentTab != AppDestination.TV_GUIDE)
+                            )
+                ) {
+                    if (useNavigationRail) {
+                        runCatching { navRailRequesters[currentTab]?.requestFocus() }
+                    } else {
+                        currentTabName = AppDestination.TV_GUIDE.name
+                    }
+                }
+
                 if (useNavigationRail) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        NavigationRail(
-                            containerColor = BroadcastNavy,
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .statusBarsPadding()
-                                .testTag("main_nav_rail")
-                        ) {
-                            AppDestination.entries.forEach { dest ->
-                                val selected = currentTab == dest
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { currentTabName = dest.name },
-                                    icon = {
-                                        DestinationIconWithBadge(
-                                            dest = dest,
-                                            selected = selected,
-                                            liveEventsCount = liveEventsCount,
-                                            multiviewCount = multiviewSlots.size,
-                                            upNextCount = traktUiState.upNextShows.size
-                                        )
-                                    },
-                                    label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    modifier = Modifier.testTag("nav_item_${dest.route}")
-                                )
-                            }
-                        }
+                        TvSideNavigationRail(
+                            currentTab = currentTab,
+                            liveEventsCount = liveEventsCount,
+                            multiviewCount = multiviewSlots.size,
+                            upNextCount = traktUiState.upNextShows.size,
+                            requesters = navRailRequesters,
+                            onRailFocusChanged = { isNavRailFocused = it },
+                            onSelectTab = { currentTabName = it.name }
+                        )
 
                         Scaffold(
                             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -180,10 +210,13 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 currentTab = currentTab,
                                 viewModel = viewModel,
                                 filteredChannels = filteredChannels,
-                                allChannels = allChannels,
+                                totalChannelCount = totalChannelCount,
+                                groupCounts = groupCounts,
+                                quickChannels = quickChannels,
                                 sportsChannels = sportsChannels,
                                 playlists = playlists,
                                 epgPrograms = epgPrograms,
+                                epgByTvgId = epgByTvgId,
                                 settings = settings,
                                 selectedGroupFilter = selectedGroupFilter,
                                 tvSearchQuery = tvSearchQuery,
@@ -237,10 +270,13 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             currentTab = currentTab,
                             viewModel = viewModel,
                             filteredChannels = filteredChannels,
-                            allChannels = allChannels,
+                            totalChannelCount = totalChannelCount,
+                            groupCounts = groupCounts,
+                            quickChannels = quickChannels,
                             sportsChannels = sportsChannels,
                             playlists = playlists,
                             epgPrograms = epgPrograms,
+                            epgByTvgId = epgByTvgId,
                             settings = settings,
                             selectedGroupFilter = selectedGroupFilter,
                             tvSearchQuery = tvSearchQuery,
@@ -340,6 +376,103 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     }
 }
 
+/**
+ * TV-native left Navigation Rail built specifically for smooth, lag-free D-pad remote control:
+ * - Unmistakable bright cyan focus ring + active pill highlight
+ * - Instant Up/Down movement across sections and Right into active content
+ * - Back button from anywhere inside a tab returns focus smoothly here
+ */
+@Composable
+private fun TvSideNavigationRail(
+    currentTab: AppDestination,
+    liveEventsCount: Int,
+    multiviewCount: Int,
+    upNextCount: Int,
+    requesters: Map<AppDestination, FocusRequester>,
+    onRailFocusChanged: (Boolean) -> Unit,
+    onSelectTab: (AppDestination) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(124.dp)
+            .fillMaxHeight()
+            .background(BroadcastNavy)
+            .border(width = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            .statusBarsPadding()
+            .padding(horizontal = 10.dp, vertical = 14.dp)
+            .onFocusChanged { onRailFocusChanged(it.hasFocus) }
+            .focusGroup()
+            .testTag("main_nav_rail"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "RPGtv",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        AppDestination.entries.forEach { dest ->
+            val selected = currentTab == dest
+            val requester = requesters[dest] ?: remember { FocusRequester() }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .focusRequester(requester)
+                    .tvRemoteFocusable(
+                        shape = RoundedCornerShape(12.dp),
+                        selected = selected,
+                        onClick = { onSelectTab(dest) }
+                    )
+                    .testTag("nav_item_${dest.route}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DestinationIconWithBadge(
+                        dest = dest,
+                        selected = selected,
+                        liveEventsCount = liveEventsCount,
+                        multiviewCount = multiviewCount,
+                        upNextCount = upNextCount
+                    )
+                    Text(
+                        text = dest.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = BroadcastSurface
+        ) {
+            Text(
+                text = "BACK = Menu",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun DestinationIconWithBadge(
     dest: AppDestination,
@@ -349,23 +482,24 @@ private fun DestinationIconWithBadge(
     upNextCount: Int
 ) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
+    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     when {
         dest == AppDestination.SPORTS_HUB && liveEventsCount > 0 -> {
             BadgedBox(badge = { Badge { Text(liveEventsCount.toString()) } }) {
-                Icon(icon, contentDescription = dest.label)
+                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
             }
         }
         dest == AppDestination.TRAKT && upNextCount > 0 -> {
             BadgedBox(badge = { Badge { Text(upNextCount.toString()) } }) {
-                Icon(icon, contentDescription = dest.label)
+                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
             }
         }
         dest == AppDestination.MULTIVIEW && multiviewCount > 0 -> {
             BadgedBox(badge = { Badge { Text(multiviewCount.toString()) } }) {
-                Icon(icon, contentDescription = dest.label)
+                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
             }
         }
-        else -> Icon(icon, contentDescription = dest.label)
+        else -> Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -373,18 +507,21 @@ private fun DestinationIconWithBadge(
 private fun MainTabContent(
     currentTab: AppDestination,
     viewModel: TiviDeckViewModel,
-    filteredChannels: List<com.example.data.local.ChannelEntity>,
-    allChannels: List<com.example.data.local.ChannelEntity>,
-    sportsChannels: List<com.example.data.local.ChannelEntity>,
+    filteredChannels: List<ChannelEntity>,
+    totalChannelCount: Int,
+    groupCounts: List<GroupCount>,
+    quickChannels: List<ChannelEntity>,
+    sportsChannels: List<ChannelEntity>,
     playlists: List<com.example.data.local.PlaylistEntity>,
-    epgPrograms: List<com.example.data.local.EpgProgramEntity>,
+    epgPrograms: List<EpgProgramEntity>,
+    epgByTvgId: Map<String, List<EpgProgramEntity>>,
     settings: com.example.data.local.AppSettings,
     selectedGroupFilter: ChannelGroupFilter,
     tvSearchQuery: String,
     sportsUiState: SportsUiState,
     followedSports: List<com.example.data.local.FollowedSportsItemEntity>,
     recordings: List<com.example.data.local.ScheduledRecordingEntity>,
-    multiviewSlots: List<com.example.data.local.ChannelEntity>,
+    multiviewSlots: List<ChannelEntity>,
     activeMultiviewAudioIndex: Int,
     isPlaylistBusy: Boolean,
     traktSession: TraktSession,
@@ -398,9 +535,10 @@ private fun MainTabContent(
         AppDestination.TV_GUIDE -> {
             TvGuideScreen(
                 channels = filteredChannels,
-                allChannels = allChannels,
+                totalChannelCount = totalChannelCount,
+                groupCounts = groupCounts,
                 playlists = playlists,
-                epgPrograms = epgPrograms,
+                epgByTvgId = epgByTvgId,
                 settings = settings,
                 selectedFilter = selectedGroupFilter,
                 searchQuery = tvSearchQuery,
@@ -476,7 +614,7 @@ private fun MainTabContent(
             MultiviewScreen(
                 slots = multiviewSlots,
                 activeAudioIndex = activeMultiviewAudioIndex,
-                allChannels = allChannels,
+                allChannels = quickChannels,
                 httpClient = viewModel.repository.httpClient,
                 userAgent = settings.customUserAgent,
                 onSelectAudioIndex = viewModel::setMultiviewAudioFocus,

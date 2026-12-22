@@ -1,6 +1,8 @@
 package com.example.data.parser
 
 import com.example.data.local.ChannelEntity
+import java.io.BufferedReader
+import java.io.StringReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -11,24 +13,38 @@ data class ParsedM3uResult(
     val channels: List<ChannelEntity>
 )
 
+data class StreamingM3uSummary(
+    val detectedEpgUrl: String,
+    val channelCount: Int
+)
+
 object M3uParser {
     private val attrRegex = Regex("""([a-zA-Z0-9_-]+)="([^"]*)"""")
 
-    fun parse(
-        content: String,
+    /**
+     * Memory-safe streaming M3U parser that reads line-by-line from a BufferedReader and
+     * flushes batches of channels directly to Room so huge 20,000+ channel IPTV playlists
+     * never cause OutOfMemoryError on Android TV devices.
+     */
+    suspend fun parseStreaming(
+        reader: BufferedReader,
         playlistId: Long,
-        playlistName: String
-    ): ParsedM3uResult {
-        val lines = content.lineSequence().map { it.trim() }.toList()
+        playlistName: String,
+        batchSize: Int = 500,
+        onBatch: suspend (List<ChannelEntity>) -> Unit
+    ): StreamingM3uSummary {
         var detectedEpgUrl = ""
-        val channels = mutableListOf<ChannelEntity>()
+        val batch = ArrayList<ChannelEntity>(batchSize)
+        var totalCount = 0
 
         var currentAttrs: Map<String, String> = emptyMap()
         var currentDisplayName = ""
         var currentGroupOverride = ""
         var index = 1
 
-        for (line in lines) {
+        while (true) {
+            val rawLine = reader.readLine() ?: break
+            val line = rawLine.trim()
             if (line.isEmpty()) continue
             when {
                 line.startsWith("#EXTM3U", ignoreCase = true) -> {
@@ -74,7 +90,7 @@ object M3uParser {
                         ?: if (catchupDays > 0) "default" else ""
                     val catchupSource = currentAttrs["catchup-source"] ?: ""
 
-                    channels.add(
+                    batch.add(
                         ChannelEntity(
                             playlistId = playlistId,
                             playlistName = playlistName,
@@ -92,17 +108,40 @@ object M3uParser {
                         )
                     )
                     index++
+                    totalCount++
                     currentAttrs = emptyMap()
                     currentDisplayName = ""
                     currentGroupOverride = ""
+
+                    if (batch.size >= batchSize) {
+                        onBatch(ArrayList(batch))
+                        batch.clear()
+                    }
                 }
             }
         }
 
-        return ParsedM3uResult(
+        if (batch.isNotEmpty()) {
+            onBatch(ArrayList(batch))
+            batch.clear()
+        }
+
+        return StreamingM3uSummary(
             detectedEpgUrl = detectedEpgUrl,
-            channels = channels
+            channelCount = totalCount
         )
+    }
+
+    suspend fun parseStringStreaming(
+        content: String,
+        playlistId: Long,
+        playlistName: String,
+        batchSize: Int = 500,
+        onBatch: suspend (List<ChannelEntity>) -> Unit
+    ): StreamingM3uSummary {
+        return BufferedReader(StringReader(content)).use { reader ->
+            parseStreaming(reader, playlistId, playlistName, batchSize, onBatch)
+        }
     }
 
     private fun parseAttributes(line: String): Map<String, String> {
@@ -182,7 +221,6 @@ object M3uParser {
                 "${channel.streamUrl}${sep}utc=$startSec&lutc=${System.currentTimeMillis() / 1000L}"
             }
             "xtream" -> {
-                // Convert http://host/live/user/pass/id.ts -> http://host/timeshift/user/pass/{durationMin}/{yyyy-MM-dd:HH-mm}/{id}.ts
                 val fmtStart = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
                 }.format(Date(programStartMs))

@@ -636,40 +636,48 @@ private fun SportsChannelsStrip(
                     shape = RoundedCornerShape(12.dp),
                     color = BroadcastSurface,
                     modifier = Modifier
-                        .width(214.dp)
+                        .width(224.dp)
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                        .tvRemoteFocusable(
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = { onWatchChannel(ch, currentProg?.title ?: ch.name) }
-                        )
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        ChannelLogoBadge(channel = ch, modifier = Modifier.size(36.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = ch.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvRemoteFocusable(
+                                    shape = RoundedCornerShape(8.dp),
+                                    onClick = { onWatchChannel(ch, currentProg?.title ?: ch.name) }
                                 )
-                                QualityPill(tag = ch.qualityTag)
+                                .padding(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ChannelLogoBadge(channel = ch, modifier = Modifier.size(34.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = ch.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    QualityPill(tag = ch.qualityTag)
+                                }
+                                Text(
+                                    text = currentProg?.title ?: ch.groupTitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text(
-                                text = currentProg?.title ?: ch.groupTitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                         IconButton(onClick = { onAddToMultiview(ch) }) {
                             Icon(
@@ -716,10 +724,6 @@ private fun SportsEventCard(
                     else -> MaterialTheme.colorScheme.outlineVariant
                 },
                 shape = RoundedCornerShape(16.dp)
-            )
-            .tvRemoteFocusable(
-                shape = RoundedCornerShape(16.dp),
-                onClick = onOpenMatchCentre
             )
             .testTag("sport_event_card_${event.id}")
     ) {

@@ -3,6 +3,7 @@ package com.example.data
 import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgProgramEntity
 import com.example.data.local.FollowedSportsItemEntity
+import com.example.data.local.GroupCount
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.ScheduledRecordingEntity
 import com.example.data.local.SettingsDataStore
@@ -20,14 +21,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+
+data class PlaylistImportOutcome(
+    val channelCount: Int,
+    val epgUrl: String
+)
 
 class TiviDeckRepository(
     private val db: TiviDeckDatabase,
     val settings: SettingsDataStore,
     val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 ) {
@@ -41,24 +49,35 @@ class TiviDeckRepository(
     val sportsService = EspnSportsService(httpClient)
 
     val playlistsFlow: Flow<List<PlaylistEntity>> = playlistDao.observeAll()
-    val visibleChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeVisibleChannels()
+    val totalChannelCountFlow: Flow<Int> = channelDao.observeTotalVisibleCount()
+    val groupCountsFlow: Flow<List<GroupCount>> = channelDao.observeGroupCounts()
+    val sportsChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeSportsChannelsLimited(800)
     val favoriteChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeFavorites()
     val recentChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeRecentlyWatched()
     val followedSportsFlow: Flow<List<FollowedSportsItemEntity>> = followedDao.observeAll()
     val recordingsFlow: Flow<List<ScheduledRecordingEntity>> = recordingDao.observeAll()
 
+    fun observeChannelsAll(limit: Int = 500): Flow<List<ChannelEntity>> =
+        channelDao.observeVisibleChannelsLimited(limit)
+
+    fun observeChannelsByPlaylist(playlistId: Long, limit: Int = 500): Flow<List<ChannelEntity>> =
+        channelDao.observeByPlaylistLimited(playlistId, limit)
+
+    fun observeChannelsByGroup(groupTitle: String, limit: Int = 500): Flow<List<ChannelEntity>> =
+        channelDao.observeByGroupLimited(groupTitle, limit)
+
+    fun observeCatchupChannels(limit: Int = 500): Flow<List<ChannelEntity>> =
+        channelDao.observeCatchupLimited(limit)
+
+    fun observeSearchChannels(query: String, limit: Int = 300): Flow<List<ChannelEntity>> =
+        channelDao.observeSearchLimited(query, limit)
+
     fun observeEpgWindow(windowStartMs: Long, windowEndMs: Long): Flow<List<EpgProgramEntity>> =
-        epgDao.observeProgramsInWindow(windowStartMs, windowEndMs)
+        epgDao.observeProgramsInWindow(windowStartMs, windowEndMs, limit = 3000)
 
-    suspend fun getAllVisibleChannelsOnce(): List<ChannelEntity> = channelDao.getAllVisibleOnce()
+    suspend fun getFirstVisibleChannelsOnce(limit: Int = 20): List<ChannelEntity> =
+        withContext(Dispatchers.IO) { channelDao.getFirstVisibleOnce(limit) }
 
-    suspend fun getEpgWindowOnce(startMs: Long, endMs: Long): List<EpgProgramEntity> =
-        epgDao.getProgramsInWindowOnce(startMs, endMs)
-
-    /**
-     * Seeds the open-access legal HLS demo playlist once on first launch if no playlists exist,
-     * so TiviMate EPG, Multiview, Catch-Up, and Sports Hub channel matching are live immediately.
-     */
     suspend fun ensureStarterPlaylistIfEmpty() = withContext(Dispatchers.IO) {
         if (channelDao.countAll() == 0) {
             loadStarterOpenStreams()
@@ -91,60 +110,77 @@ class TiviDeckRepository(
         urlOrContent: String,
         epgUrlOverride: String,
         userAgent: String
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<PlaylistImportOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = urlOrContent.trim()
-            val rawM3u = if (trimmed.startsWith("#EXTM3U", ignoreCase = true) || trimmed.contains("#EXTINF:")) {
+            val cleanName = name.ifBlank { "My M3U Playlist" }
+            val isRawContent = trimmed.startsWith("#EXTM3U", ignoreCase = true) || trimmed.contains("#EXTINF:")
+            val normalizedUrl = if (isRawContent) {
+                "pasted://m3u"
+            } else if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
                 trimmed
             } else {
-                val req = Request.Builder()
-                    .url(trimmed)
-                    .header("User-Agent", userAgent)
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("HTTP ${resp.code} while loading M3U URL")
-                    resp.body?.string() ?: error("Empty M3U response")
-                }
+                "http://$trimmed"
             }
 
-            val cleanName = name.ifBlank { "My M3U Playlist" }
             val playlistId = playlistDao.insert(
                 PlaylistEntity(
                     name = cleanName,
                     type = "M3U",
-                    sourceUrl = if (trimmed.startsWith("http", ignoreCase = true)) trimmed else "pasted://m3u",
+                    sourceUrl = normalizedUrl,
                     epgUrl = epgUrlOverride.trim(),
                     userAgent = userAgent,
                     lastUpdatedMs = System.currentTimeMillis()
                 )
             )
 
-            val parsed = M3uParser.parse(rawM3u, playlistId, cleanName)
-            if (parsed.channels.isEmpty()) {
+            channelDao.deleteByPlaylist(playlistId)
+
+            val summary = try {
+                if (isRawContent) {
+                    M3uParser.parseStringStreaming(trimmed, playlistId, cleanName) { batch ->
+                        channelDao.insertAll(batch)
+                    }
+                } else {
+                    val req = Request.Builder()
+                        .url(normalizedUrl)
+                        .header("User-Agent", userAgent)
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("HTTP ${resp.code} while loading M3U URL")
+                        val stream = resp.body?.byteStream() ?: error("Empty M3U response")
+                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 32 * 1024).use { reader ->
+                            M3uParser.parseStreaming(reader, playlistId, cleanName) { batch ->
+                                channelDao.insertAll(batch)
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                channelDao.deleteByPlaylist(playlistId)
+                playlistDao.deleteById(playlistId)
+                throw t
+            }
+
+            if (summary.channelCount == 0) {
                 playlistDao.deleteById(playlistId)
                 error("No playable stream entries found in playlist.")
             }
 
-            val finalEpgUrl = epgUrlOverride.trim().ifBlank { parsed.detectedEpgUrl }
-            channelDao.deleteByPlaylist(playlistId)
-            channelDao.insertAll(parsed.channels)
+            val finalEpgUrl = epgUrlOverride.trim().ifBlank { summary.detectedEpgUrl }
             playlistDao.update(
                 PlaylistEntity(
                     id = playlistId,
                     name = cleanName,
                     type = "M3U",
-                    sourceUrl = if (trimmed.startsWith("http", ignoreCase = true)) trimmed else "pasted://m3u",
+                    sourceUrl = normalizedUrl,
                     epgUrl = finalEpgUrl,
                     userAgent = userAgent,
-                    channelCount = parsed.channels.size,
+                    channelCount = summary.channelCount,
                     lastUpdatedMs = System.currentTimeMillis()
                 )
             )
-
-            if (finalEpgUrl.startsWith("http", ignoreCase = true)) {
-                runCatching { syncEpgFromUrl(finalEpgUrl, userAgent) }
-            }
-            parsed.channels.size
+            PlaylistImportOutcome(summary.channelCount, finalEpgUrl)
         }
     }
 
@@ -154,50 +190,60 @@ class TiviDeckRepository(
         username: String,
         password: String,
         userAgent: String
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<PlaylistImportOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanName = name.ifBlank { "Xtream Playlist" }
+            val cleanServer = serverUrl.trim()
             val playlistId = playlistDao.insert(
                 PlaylistEntity(
                     name = cleanName,
                     type = "XTREAM",
-                    sourceUrl = serverUrl.trim(),
+                    sourceUrl = cleanServer,
                     username = username.trim(),
                     password = password.trim(),
                     userAgent = userAgent,
                     lastUpdatedMs = System.currentTimeMillis()
                 )
             )
-            val fetched = xtreamClient.fetchLiveStreams(
-                serverUrl = serverUrl,
-                username = username,
-                password = password,
-                playlistId = playlistId,
-                playlistName = cleanName,
-                userAgent = userAgent
-            )
-            if (fetched.channels.isEmpty()) {
+            channelDao.deleteByPlaylist(playlistId)
+
+            val summary = try {
+                xtreamClient.fetchLiveStreamsStreaming(
+                    serverUrl = cleanServer,
+                    username = username,
+                    password = password,
+                    playlistId = playlistId,
+                    playlistName = cleanName,
+                    userAgent = userAgent
+                ) { batch ->
+                    channelDao.insertAll(batch)
+                }
+            } catch (t: Throwable) {
+                channelDao.deleteByPlaylist(playlistId)
+                playlistDao.deleteById(playlistId)
+                throw t
+            }
+
+            if (summary.channelCount == 0) {
                 playlistDao.deleteById(playlistId)
                 error("No live channels returned by Xtream server.")
             }
-            channelDao.deleteByPlaylist(playlistId)
-            channelDao.insertAll(fetched.channels)
+
             playlistDao.update(
                 PlaylistEntity(
                     id = playlistId,
                     name = cleanName,
                     type = "XTREAM",
-                    sourceUrl = serverUrl.trim(),
-                    epgUrl = fetched.epgUrl,
+                    sourceUrl = cleanServer,
+                    epgUrl = summary.epgUrl,
                     username = username.trim(),
                     password = password.trim(),
                     userAgent = userAgent,
-                    channelCount = fetched.channels.size,
+                    channelCount = summary.channelCount,
                     lastUpdatedMs = System.currentTimeMillis()
                 )
             )
-            runCatching { syncEpgFromUrl(fetched.epgUrl, userAgent) }
-            fetched.channels.size
+            PlaylistImportOutcome(summary.channelCount, summary.epgUrl)
         }
     }
 
@@ -224,8 +270,9 @@ class TiviDeckRepository(
     suspend fun syncEpgFromUrl(epgUrl: String, userAgent: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val now = System.currentTimeMillis()
-            val windowStart = now - 24L * 3_600_000L
-            val windowEnd = now + 48L * 3_600_000L
+            val windowStart = now - 6L * 3_600_000L
+            val windowEnd = now + 24L * 3_600_000L
+            val allowedTvgIds = channelDao.getDistinctLowerTvgIds().toHashSet()
             val req = Request.Builder()
                 .url(epgUrl.trim())
                 .header("User-Agent", userAgent)
@@ -233,76 +280,88 @@ class TiviDeckRepository(
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
                 val stream = resp.body?.byteStream() ?: error("Empty EPG stream")
-                val programs = XmltvParser.parse(stream, windowStart, windowEnd)
                 epgDao.pruneOld(windowStart)
-                if (programs.isNotEmpty()) {
-                    epgDao.insertAll(programs)
+                XmltvParser.parseStreaming(
+                    rawStream = stream,
+                    windowStartMs = windowStart,
+                    windowEndMs = windowEnd,
+                    allowedLowerTvgIds = allowedTvgIds
+                ) { batch ->
+                    epgDao.insertAll(batch)
                 }
-                programs.size
             }
         }
     }
 
-    suspend fun refreshPlaylist(playlist: PlaylistEntity, userAgent: String): Result<Int> = withContext(Dispatchers.IO) {
-        when {
-            playlist.sourceUrl == StarterStreamsCatalog.STARTER_SOURCE_URL -> {
-                val channels = StarterStreamsCatalog.buildStarterChannels(playlist.id)
-                channelDao.deleteByPlaylist(playlist.id)
-                channelDao.insertAll(channels)
-                epgDao.insertAll(StarterStreamsCatalog.buildStarterEpg())
-                playlistDao.update(playlist.copy(channelCount = channels.size, lastUpdatedMs = System.currentTimeMillis()))
-                Result.success(channels.size)
-            }
-            playlist.type == "XTREAM" -> {
-                runCatching {
-                    val fetched = xtreamClient.fetchLiveStreams(
-                        playlist.sourceUrl,
-                        playlist.username,
-                        playlist.password,
-                        playlist.id,
-                        playlist.name,
-                        userAgent
-                    )
+    suspend fun refreshPlaylist(playlist: PlaylistEntity, userAgent: String): Result<PlaylistImportOutcome> =
+        withContext(Dispatchers.IO) {
+            when {
+                playlist.sourceUrl == StarterStreamsCatalog.STARTER_SOURCE_URL -> {
+                    val channels = StarterStreamsCatalog.buildStarterChannels(playlist.id)
                     channelDao.deleteByPlaylist(playlist.id)
-                    channelDao.insertAll(fetched.channels)
+                    channelDao.insertAll(channels)
+                    epgDao.insertAll(StarterStreamsCatalog.buildStarterEpg())
                     playlistDao.update(
                         playlist.copy(
-                            channelCount = fetched.channels.size,
-                            epgUrl = fetched.epgUrl,
+                            channelCount = channels.size,
                             lastUpdatedMs = System.currentTimeMillis()
                         )
                     )
-                    runCatching { syncEpgFromUrl(fetched.epgUrl, userAgent) }
-                    fetched.channels.size
+                    Result.success(PlaylistImportOutcome(channels.size, ""))
                 }
-            }
-            playlist.type == "M3U" && playlist.sourceUrl.startsWith("http", ignoreCase = true) -> {
-                runCatching {
-                    val req = Request.Builder().url(playlist.sourceUrl).header("User-Agent", userAgent).build()
-                    val body = httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        resp.body?.string() ?: error("Empty response")
-                    }
-                    val parsed = M3uParser.parse(body, playlist.id, playlist.name)
-                    channelDao.deleteByPlaylist(playlist.id)
-                    channelDao.insertAll(parsed.channels)
-                    val epgUrl = playlist.epgUrl.ifBlank { parsed.detectedEpgUrl }
-                    playlistDao.update(
-                        playlist.copy(
-                            channelCount = parsed.channels.size,
-                            epgUrl = epgUrl,
-                            lastUpdatedMs = System.currentTimeMillis()
+                playlist.type == "XTREAM" -> {
+                    runCatching {
+                        channelDao.deleteByPlaylist(playlist.id)
+                        val summary = xtreamClient.fetchLiveStreamsStreaming(
+                            serverUrl = playlist.sourceUrl,
+                            username = playlist.username,
+                            password = playlist.password,
+                            playlistId = playlist.id,
+                            playlistName = playlist.name,
+                            userAgent = userAgent
+                        ) { batch ->
+                            channelDao.insertAll(batch)
+                        }
+                        playlistDao.update(
+                            playlist.copy(
+                                channelCount = summary.channelCount,
+                                epgUrl = summary.epgUrl,
+                                lastUpdatedMs = System.currentTimeMillis()
+                            )
                         )
-                    )
-                    if (epgUrl.startsWith("http", ignoreCase = true)) {
-                        runCatching { syncEpgFromUrl(epgUrl, userAgent) }
+                        PlaylistImportOutcome(summary.channelCount, summary.epgUrl)
                     }
-                    parsed.channels.size
                 }
+                playlist.type == "M3U" && playlist.sourceUrl.startsWith("http", ignoreCase = true) -> {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url(playlist.sourceUrl)
+                            .header("User-Agent", userAgent)
+                            .build()
+                        channelDao.deleteByPlaylist(playlist.id)
+                        val summary = httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            val stream = resp.body?.byteStream() ?: error("Empty response")
+                            BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 32 * 1024).use { reader ->
+                                M3uParser.parseStreaming(reader, playlist.id, playlist.name) { batch ->
+                                    channelDao.insertAll(batch)
+                                }
+                            }
+                        }
+                        val epgUrl = playlist.epgUrl.ifBlank { summary.detectedEpgUrl }
+                        playlistDao.update(
+                            playlist.copy(
+                                channelCount = summary.channelCount,
+                                epgUrl = epgUrl,
+                                lastUpdatedMs = System.currentTimeMillis()
+                            )
+                        )
+                        PlaylistImportOutcome(summary.channelCount, epgUrl)
+                    }
+                }
+                else -> Result.success(PlaylistImportOutcome(playlist.channelCount, playlist.epgUrl))
             }
-            else -> Result.success(playlist.channelCount)
         }
-    }
 
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
         channelDao.deleteByPlaylist(playlistId)

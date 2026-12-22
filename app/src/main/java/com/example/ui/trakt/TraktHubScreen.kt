@@ -561,7 +561,6 @@ private fun UpNextCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-            .tvRemoteFocusable(shape = RoundedCornerShape(14.dp), onClick = onMarkEpisodeWatched)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

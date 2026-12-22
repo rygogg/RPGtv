@@ -8,7 +8,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,18 +50,17 @@ private val SplashCanvasBg = Color(0xFF101115)
 private val SplashCyan = Color(0xFF00E5FF)
 
 /**
- * Animated broadcast-style splash screen built around the RPGtv icon:
- * - Seamless #101115 canvas matching cold-start windowBackground
- * - Expanding concentric cyan broadcast signal rings & ambient halo glow
- * - Spring entrance of the RPGtv logo with a diagonal specular light sweep
- * - Smooth fade-out reveal into the app (tap anywhere to skip immediately)
+ * Animated broadcast-style splash screen built around the RPGtv icon.
+ * Runs quickly and hands focus cleanly to the main navigation rail once finished.
  */
 @Composable
 fun RpgtvSplashOverlay(
     visible: Boolean,
     onFinished: () -> Unit
 ) {
-    val logoScale = remember { Animatable(0.76f) }
+    if (!visible) return
+
+    val logoScale = remember { Animatable(0.82f) }
     val logoAlpha = remember { Animatable(0f) }
     val glowAlpha = remember { Animatable(0f) }
     val ring1Progress = remember { Animatable(0f) }
@@ -71,50 +69,45 @@ fun RpgtvSplashOverlay(
     val taglineAlpha = remember { Animatable(0f) }
     val barProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(visible) {
-        if (!visible) return@LaunchedEffect
-        launch {
-            logoAlpha.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
-        }
+    LaunchedEffect(Unit) {
+        launch { logoAlpha.animateTo(1f, tween(280, easing = FastOutSlowInEasing)) }
         launch {
             logoScale.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
+                    stiffness = Spring.StiffnessMediumLow
                 )
             )
         }
+        launch { glowAlpha.animateTo(0.85f, tween(420, easing = FastOutSlowInEasing)) }
         launch {
-            glowAlpha.animateTo(0.85f, tween(520, easing = FastOutSlowInEasing))
+            delay(90L)
+            ring1Progress.animateTo(1f, tween(780, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(120L)
-            ring1Progress.animateTo(1f, tween(950, easing = FastOutSlowInEasing))
+            delay(240L)
+            ring2Progress.animateTo(1f, tween(780, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(320L)
-            ring2Progress.animateTo(1f, tween(950, easing = FastOutSlowInEasing))
+            delay(260L)
+            sweepProgress.animateTo(1.5f, tween(600, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(360L)
-            sweepProgress.animateTo(1.5f, tween(700, easing = FastOutSlowInEasing))
+            delay(300L)
+            taglineAlpha.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(420L)
-            taglineAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+            delay(140L)
+            barProgress.animateTo(1f, tween(1000, easing = LinearEasing))
         }
-        launch {
-            delay(200L)
-            barProgress.animateTo(1f, tween(1250, easing = LinearEasing))
-        }
-        delay(1650L)
+        delay(1250L)
         onFinished()
     }
 
     AnimatedVisibility(
         visible = visible,
-        exit = fadeOut(tween(340)) + scaleOut(targetScale = 1.06f, animationSpec = tween(340)),
+        exit = fadeOut(tween(220)),
         modifier = Modifier.fillMaxSize()
     ) {
         Box(
@@ -129,7 +122,6 @@ fun RpgtvSplashOverlay(
                 .testTag("rpgtv_animated_splash"),
             contentAlignment = Alignment.Center
         ) {
-            // Ambient cyan broadcast glow + expanding signal rings
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f - 24.dp.toPx())
                 val maxRadius = minOf(size.width, size.height) * 0.44f
@@ -173,13 +165,12 @@ fun RpgtvSplashOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                // RPGtv Logo with spring entrance + diagonal broadcast sheen sweep
                 Box(
                     modifier = Modifier
-                        .size(216.dp)
+                        .size(204.dp)
                         .scale(logoScale.value)
                         .alpha(logoAlpha.value)
-                        .clip(RoundedCornerShape(36.dp)),
+                        .clip(RoundedCornerShape(34.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -222,7 +213,6 @@ fun RpgtvSplashOverlay(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Sleek cyan broadcast tuning progress bar
                 Box(
                     modifier = Modifier
                         .width(136.dp)
