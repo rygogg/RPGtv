@@ -18,6 +18,8 @@ import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -51,7 +53,18 @@ class TiviDeckRepository(
     val playlistsFlow: Flow<List<PlaylistEntity>> = playlistDao.observeAll()
     val totalChannelCountFlow: Flow<Int> = channelDao.observeTotalVisibleCount()
     val groupCountsFlow: Flow<List<GroupCount>> = channelDao.observeGroupCounts()
-    val sportsChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeSportsChannelsLimited(800)
+    val sportsChannelsFlow: Flow<List<ChannelEntity>> = combine(
+        channelDao.observeSportsGroupChannelsLimited(400),
+        channelDao.observeBroadcastSportsChannelsLimited(300),
+        channelDao.observeCableSportsChannelsLimited(250)
+    ) { groups, broadcast, cable ->
+        val seen = HashSet<Long>(groups.size + broadcast.size + cable.size)
+        val merged = ArrayList<ChannelEntity>(groups.size + broadcast.size + cable.size)
+        for (ch in groups) if (seen.add(ch.id)) merged.add(ch)
+        for (ch in broadcast) if (seen.add(ch.id)) merged.add(ch)
+        for (ch in cable) if (seen.add(ch.id)) merged.add(ch)
+        merged
+    }.flowOn(Dispatchers.Default)
     val favoriteChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeFavorites()
     val recentChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeRecentlyWatched()
     val followedSportsFlow: Flow<List<FollowedSportsItemEntity>> = followedDao.observeAll()

@@ -73,6 +73,7 @@ import com.example.data.local.GroupCount
 import com.example.data.sports.EventPhase
 import com.example.data.trakt.TraktSession
 import com.example.data.updater.AppUpdateInfo
+import com.example.data.updater.UpdateInstallState
 import com.example.ui.multiview.MultiviewScreen
 import com.example.ui.player.VideoPlayerOverlay
 import com.example.ui.playlists.PlaylistManagerScreen
@@ -133,6 +134,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
+    val updateInstallState by viewModel.updateInstallState.collectAsStateWithLifecycle()
 
     var currentTabName by rememberSaveable { mutableStateOf(AppDestination.TV_GUIDE.name) }
     val currentTab = remember(currentTabName) { AppDestination.valueOf(currentTabName) }
@@ -229,6 +231,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 traktSession = traktSession,
                                 traktUiState = traktUiState,
                                 updateInfo = updateInfo,
+                                updateInstallState = updateInstallState,
                                 isCheckingUpdates = isCheckingUpdates,
                                 onNavigateToTab = { currentTabName = it.name },
                                 modifier = Modifier.padding(innerPadding)
@@ -289,6 +292,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             traktSession = traktSession,
                             traktUiState = traktUiState,
                             updateInfo = updateInfo,
+                            updateInstallState = updateInstallState,
                             isCheckingUpdates = isCheckingUpdates,
                             onNavigateToTab = { currentTabName = it.name },
                             modifier = Modifier.padding(innerPadding)
@@ -367,7 +371,10 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(
                         updateInfo = info,
+                        installState = updateInstallState,
                         savedDownloaderCode = settings.downloaderCode,
+                        onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(info.apkDownloadUrl) },
+                        onRetryInstall = { path -> viewModel.retryInstallDownloadedApk(path) },
                         onDismiss = { viewModel.dismissUpdateDialog() }
                     )
                 }
@@ -527,6 +534,7 @@ private fun MainTabContent(
     traktSession: TraktSession,
     traktUiState: TraktUiState,
     updateInfo: AppUpdateInfo?,
+    updateInstallState: UpdateInstallState,
     isCheckingUpdates: Boolean,
     onNavigateToTab: (AppDestination) -> Unit,
     modifier: Modifier = Modifier
@@ -659,8 +667,11 @@ private fun MainTabContent(
                 onDeleteRecording = viewModel::deleteRecording,
                 onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
                 updateInfo = updateInfo,
+                updateInstallState = updateInstallState,
                 isCheckingUpdates = isCheckingUpdates,
                 onCheckForUpdates = { viewModel.checkForAppUpdates(userInitiated = true) },
+                onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                onRetryInstallDownloadedApk = viewModel::retryInstallDownloadedApk,
                 onSaveDownloaderCode = viewModel::setDownloaderCode,
                 modifier = modifier
             )

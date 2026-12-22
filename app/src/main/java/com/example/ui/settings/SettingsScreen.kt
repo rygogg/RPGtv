@@ -23,7 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -33,6 +34,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,11 +61,13 @@ import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.ScheduledRecordingEntity
 import com.example.data.updater.AppUpdateInfo
 import com.example.data.updater.GitHubUpdateChecker
+import com.example.data.updater.UpdateInstallState
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.BroadcastSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.StadiumEmerald
+import com.example.ui.theme.tvFocusRing
 import com.example.ui.theme.tvRemoteFocusable
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,13 +91,15 @@ fun SettingsScreen(
     onDeleteRecording: (Long) -> Unit,
     onOpenPlaylists: () -> Unit,
     updateInfo: AppUpdateInfo?,
+    updateInstallState: UpdateInstallState,
     isCheckingUpdates: Boolean,
     onCheckForUpdates: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onRetryInstallDownloadedApk: (String) -> Unit,
     onSaveDownloaderCode: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dateFmt = remember { SimpleDateFormat("EEE, MMM d • h:mm a", Locale.US) }
-    val context = LocalContext.current
     var codeDraft by remember(settings.downloaderCode) { mutableStateOf(settings.downloaderCode) }
 
     LazyColumn(
@@ -114,7 +120,10 @@ fun SettingsScreen(
                 )
                 Button(
                     onClick = onOpenPlaylists,
-                    modifier = Modifier.fillMaxWidth().testTag("settings_open_playlists_btn")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusRing(RoundedCornerShape(24.dp))
+                        .testTag("settings_open_playlists_btn")
                 ) {
                     Icon(Icons.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("  Manage Playlists & XMLTV EPG Sources")
@@ -122,8 +131,15 @@ fun SettingsScreen(
             }
         }
 
-        // App Updates (GitHub Releases: rygogg/RPGtv + Downloader Code)
+        // App Updates (GitHub Releases: rygogg/RPGtv — Direct In-App Update for Phone & Google TV)
         item {
+            val isDownloading = updateInstallState is UpdateInstallState.Downloading
+            val readyApkPath = when (updateInstallState) {
+                is UpdateInstallState.NeedsUnknownAppsPermission -> updateInstallState.apkPath
+                is UpdateInstallState.ReadyToInstall -> updateInstallState.apkPath
+                else -> null
+            }
+
             SettingsCard(title = "App Updates (GitHub: ${GitHubUpdateChecker.REPO_OWNER}/${GitHubUpdateChecker.REPO_NAME})") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -145,16 +161,114 @@ fun SettingsScreen(
                             color = if (updateInfo?.isUpdateAvailable == true) StadiumEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (isCheckingUpdates) {
+                    if (isCheckingUpdates || isDownloading) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                     }
                 }
 
-                Text(
-                    text = "Permanent Downloader URL:\n${GitHubUpdateChecker.LATEST_APK_PERMALINK}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                when (updateInstallState) {
+                    is UpdateInstallState.Downloading -> {
+                        if (updateInstallState.progress >= 0f) {
+                            LinearProgressIndicator(
+                                progress = { updateInstallState.progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = BroadcastObsidian
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Downloading RPGtv.apk... %.1f / %.1f MB (%d%%)",
+                                    updateInstallState.downloadedBytes / (1024f * 1024f),
+                                    updateInstallState.totalBytes / (1024f * 1024f),
+                                    (updateInstallState.progress * 100).toInt()
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = BroadcastObsidian
+                            )
+                        }
+                    }
+                    is UpdateInstallState.NeedsUnknownAppsPermission -> {
+                        Text(
+                            text = "APK downloaded. Enable 'Install unknown apps' for RPGtv once, then select Install Now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    is UpdateInstallState.ReadyToInstall -> {
+                        Text(
+                            text = "APK ready to install.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StadiumEmerald
+                        )
+                    }
+                    is UpdateInstallState.Error -> {
+                        Text(
+                            text = "Update error: ${updateInstallState.message}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    UpdateInstallState.Idle -> Unit
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (readyApkPath != null) {
+                                onRetryInstallDownloadedApk(readyApkPath)
+                            } else {
+                                onDownloadAndInstallUpdate()
+                            }
+                        },
+                        enabled = !isDownloading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvFocusRing(RoundedCornerShape(24.dp))
+                            .testTag("settings_install_update_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (readyApkPath != null) Icons.Filled.InstallMobile else Icons.Filled.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                isDownloading -> "Downloading..."
+                                readyApkPath != null -> "Install Now"
+                                updateInfo?.isUpdateAvailable == true -> "Install ${updateInfo.tagName}"
+                                else -> "Download & Install"
+                            }
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCheckForUpdates,
+                        enabled = !isCheckingUpdates && !isDownloading,
+                        modifier = Modifier
+                            .tvFocusRing(RoundedCornerShape(24.dp))
+                            .testTag("settings_check_updates_btn")
+                    ) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check")
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -164,45 +278,18 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = codeDraft,
                         onValueChange = { codeDraft = it.filter(Char::isDigit).take(12) },
-                        label = { Text("Saved aftv.news Downloader Code") },
+                        label = { Text("Optional Backup Downloader Code") },
                         placeholder = { Text("e.g., 482910") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("settings_downloader_code_input")
                     )
                     OutlinedButton(
                         onClick = { onSaveDownloaderCode(codeDraft) },
-                        modifier = Modifier.testTag("settings_save_code_btn")
+                        modifier = Modifier
+                            .tvFocusRing(RoundedCornerShape(24.dp))
+                            .testTag("settings_save_code_btn")
                     ) {
                         Text("Save")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onCheckForUpdates,
-                        enabled = !isCheckingUpdates,
-                        modifier = Modifier.weight(1f).testTag("settings_check_updates_btn")
-                    ) {
-                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Check Updates")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val target = updateInfo?.apkDownloadUrl ?: GitHubUpdateChecker.LATEST_APK_PERMALINK
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(intent) }
-                        },
-                        modifier = Modifier.testTag("settings_open_apk_link_btn")
-                    ) {
-                        Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("APK Link")
                     }
                 }
             }

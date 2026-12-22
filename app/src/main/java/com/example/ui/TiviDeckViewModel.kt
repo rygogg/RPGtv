@@ -26,9 +26,13 @@ import com.example.data.sports.SportEvent
 import com.example.data.sports.SportsCatalog
 import com.example.data.trakt.TraktApiClient
 import com.example.data.trakt.TraktTokenStore
+import com.example.data.updater.ApkUpdateInstaller
 import com.example.data.updater.AppUpdateInfo
 import com.example.data.updater.GitHubUpdateChecker
+import com.example.data.updater.LaunchInstallResult
+import com.example.data.updater.UpdateInstallState
 import com.example.ui.theme.AccentPreset
+import java.io.File
 import com.example.ui.trakt.TraktController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -296,6 +300,7 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     val isPlaylistBusy: StateFlow<Boolean> = _isPlaylistBusy.asStateFlow()
 
     private val updateChecker = GitHubUpdateChecker(repository.httpClient)
+    private val apkUpdateInstaller = ApkUpdateInstaller(repository.httpClient)
     private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
     val updateInfo: StateFlow<AppUpdateInfo?> = _updateInfo.asStateFlow()
 
@@ -304,6 +309,11 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     private val _isCheckingUpdates = MutableStateFlow(false)
     val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
+
+    private val _updateInstallState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
+    val updateInstallState: StateFlow<UpdateInstallState> = _updateInstallState.asStateFlow()
+
+    private var updateDownloadJob: Job? = null
 
     private var sportsFetchJob: Job? = null
     private var livePollJob: Job? = null
@@ -808,6 +818,72 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             )
+        }
+    }
+
+    fun downloadAndInstallUpdate(apkUrlOverride: String? = null) {
+        if (_updateInstallState.value is UpdateInstallState.Downloading) return
+        val targetUrl = apkUrlOverride
+            ?: _updateInfo.value?.apkDownloadUrl
+            ?: GitHubUpdateChecker.LATEST_APK_PERMALINK
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateInstallState.value = UpdateInstallState.Downloading(
+                progress = -1f,
+                downloadedBytes = 0L,
+                totalBytes = -1L
+            )
+            val appCtx = getApplication<Application>().applicationContext
+            val downloadResult = apkUpdateInstaller.downloadApk(
+                context = appCtx,
+                apkUrl = targetUrl,
+                onProgress = { downloaded, total ->
+                    val pct = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
+                    _updateInstallState.value = UpdateInstallState.Downloading(
+                        progress = pct,
+                        downloadedBytes = downloaded,
+                        totalBytes = total
+                    )
+                }
+            )
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    launchDownloadedApkFile(apkFile)
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Download failed"
+                    _updateInstallState.value = UpdateInstallState.Error(msg)
+                    _statusMessage.value = "Update download failed: $msg"
+                }
+            )
+        }
+    }
+
+    fun retryInstallDownloadedApk(apkPath: String) {
+        val file = File(apkPath)
+        if (!file.exists()) {
+            downloadAndInstallUpdate()
+            return
+        }
+        launchDownloadedApkFile(file)
+    }
+
+    private fun launchDownloadedApkFile(apkFile: File) {
+        val appCtx = getApplication<Application>().applicationContext
+        when (apkUpdateInstaller.launchSystemInstaller(appCtx, apkFile)) {
+            LaunchInstallResult.LAUNCHED_INSTALLER -> {
+                _updateInstallState.value = UpdateInstallState.ReadyToInstall(apkFile.absolutePath)
+                _statusMessage.value = "Installer opened — tap Update to finish"
+            }
+            LaunchInstallResult.OPENED_UNKNOWN_SOURCES_SETTINGS -> {
+                _updateInstallState.value = UpdateInstallState.NeedsUnknownAppsPermission(apkFile.absolutePath)
+                _statusMessage.value = "Enable 'Install unknown apps' for RPGtv, then select Install Now"
+            }
+            LaunchInstallResult.FAILED -> {
+                _updateInstallState.value = UpdateInstallState.Error("Could not open Android installer")
+                _statusMessage.value = "Could not launch installer — try opening Settings → Apps → Special app access"
+            }
         }
     }
 

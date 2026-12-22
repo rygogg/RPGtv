@@ -65,24 +65,40 @@ interface ChannelDao {
         """
         SELECT * FROM channels
         WHERE isHidden = 0 AND (
-            groupTitle LIKE '%sport%' OR name LIKE '%sport%' OR
-            name LIKE '%espn%' OR name LIKE '%fox%' OR name LIKE '%fs1%' OR name LIKE '%fs2%' OR
-            name LIKE '%nfl%' OR name LIKE '%nba%' OR name LIKE '%wnba%' OR name LIKE '%mlb%' OR
-            name LIKE '%mls%' OR name LIKE '%nhl%' OR name LIKE '%soccer%' OR name LIKE '%football%' OR
-            name LIKE '%basketball%' OR name LIKE '%baseball%' OR name LIKE '%softball%' OR
-            name LIKE '%volleyball%' OR name LIKE '%btn%' OR name LIKE '%sec%' OR name LIKE '%acc%' OR
-            name LIKE '%cbs%' OR name LIKE '%nbc%' OR name LIKE '%abc%' OR name LIKE '%tnt%' OR
-            name LIKE '%tbs%' OR name LIKE '%bein%' OR name LIKE '%tudn%' OR name LIKE '%sky%' OR
-            name LIKE '%tennis%' OR name LIKE '%golf%' OR name LIKE '%ufc%' OR name LIKE '%peacock%' OR
-            name LIKE '%paramount%' OR name LIKE '%usa %' OR groupTitle LIKE '%soccer%' OR
-            groupTitle LIKE '%nfl%' OR groupTitle LIKE '%nba%' OR groupTitle LIKE '%mlb%' OR
-            groupTitle LIKE '%college%' OR groupTitle LIKE '%ncaa%' OR groupTitle LIKE '%ppv%'
+            groupTitle LIKE '%sport%' OR groupTitle LIKE '%soccer%' OR
+            groupTitle LIKE '%nfl%' OR groupTitle LIKE '%nba%' OR groupTitle LIKE '%mlb%'
         )
         ORDER BY channelNumber ASC, name ASC
         LIMIT :limit
         """
     )
-    fun observeSportsChannelsLimited(limit: Int = 800): Flow<List<ChannelEntity>>
+    fun observeSportsGroupChannelsLimited(limit: Int = 400): Flow<List<ChannelEntity>>
+
+    @Query(
+        """
+        SELECT * FROM channels
+        WHERE isHidden = 0 AND (
+            name LIKE '%espn%' OR name LIKE '%fox%' OR name LIKE '%fs1%' OR
+            name LIKE '%cbs%' OR name LIKE '%nbc%' OR name LIKE '%abc%'
+        )
+        ORDER BY channelNumber ASC, name ASC
+        LIMIT :limit
+        """
+    )
+    fun observeBroadcastSportsChannelsLimited(limit: Int = 300): Flow<List<ChannelEntity>>
+
+    @Query(
+        """
+        SELECT * FROM channels
+        WHERE isHidden = 0 AND (
+            name LIKE '%tnt%' OR name LIKE '%tbs%' OR name LIKE '%bein%' OR
+            name LIKE '%sky%' OR name LIKE '%btn%' OR name LIKE '%sec%'
+        )
+        ORDER BY channelNumber ASC, name ASC
+        LIMIT :limit
+        """
+    )
+    fun observeCableSportsChannelsLimited(limit: Int = 250): Flow<List<ChannelEntity>>
 
     @Query(
         """
