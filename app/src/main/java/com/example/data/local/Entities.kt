@@ -198,3 +198,15 @@ data class VodCatalogSourceEntity(
     val isEnabled: Boolean = true,
     val addedAtMs: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "epg_sources")
+data class EpgSourceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val url: String,
+    val isEnabled: Boolean = true,
+    val programCount: Int = 0,
+    val lastSyncedMs: Long = 0L,
+    val lastError: String = "",
+    val addedAtMs: Long = System.currentTimeMillis()
+)

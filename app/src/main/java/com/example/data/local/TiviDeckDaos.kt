@@ -39,6 +39,9 @@ interface PlaylistDao {
     @Update
     suspend fun update(playlist: PlaylistEntity)
 
+    @Query("UPDATE playlists SET epgUrl = :epgUrl WHERE id = :id")
+    suspend fun updateEpgUrl(id: Long, epgUrl: String)
+
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
@@ -429,6 +432,27 @@ interface EpgDao {
 
     @Query("DELETE FROM epg_programs")
     suspend fun clearAll()
+}
+
+@Dao
+interface EpgSourceDao {
+    @Query("SELECT * FROM epg_sources ORDER BY addedAtMs DESC")
+    fun observeAll(): Flow<List<EpgSourceEntity>>
+
+    @Query("SELECT * FROM epg_sources WHERE isEnabled = 1 ORDER BY addedAtMs DESC")
+    suspend fun getEnabledOnce(): List<EpgSourceEntity>
+
+    @Query("SELECT * FROM epg_sources WHERE LOWER(url) = LOWER(:url) LIMIT 1")
+    suspend fun findByUrl(url: String): EpgSourceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(source: EpgSourceEntity): Long
+
+    @Update
+    suspend fun update(source: EpgSourceEntity)
+
+    @Query("DELETE FROM epg_sources WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }
 
 @Dao

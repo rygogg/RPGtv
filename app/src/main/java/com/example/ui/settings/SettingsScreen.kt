@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppSettings
+import com.example.data.local.EpgSourceEntity
 import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.ScheduledRecordingEntity
@@ -64,6 +65,7 @@ import com.example.ui.theme.tvRemoteFocusable
 fun SettingsScreen(
     settings: AppSettings,
     playlists: List<PlaylistEntity>,
+    epgSources: List<EpgSourceEntity>,
     totalChannels: Int,
     totalMovies: Int,
     totalSeries: Int,
@@ -140,6 +142,7 @@ fun SettingsScreen(
                     onBack = {},
                     settings = settings,
                     playlists = playlists,
+                    epgSources = epgSources,
                     totalChannels = totalChannels,
                     totalMovies = totalMovies,
                     totalSeries = totalSeries,
@@ -204,6 +207,7 @@ fun SettingsScreen(
                     onBack = { compactInDetail = false },
                     settings = settings,
                     playlists = playlists,
+                    epgSources = epgSources,
                     totalChannels = totalChannels,
                     totalMovies = totalMovies,
                     totalSeries = totalSeries,
@@ -292,6 +296,7 @@ private fun SettingsSectionDetailPane(
     onBack: () -> Unit,
     settings: AppSettings,
     playlists: List<PlaylistEntity>,
+    epgSources: List<EpgSourceEntity>,
     totalChannels: Int,
     totalMovies: Int,
     totalSeries: Int,
@@ -360,7 +365,7 @@ private fun SettingsSectionDetailPane(
                 when (section) {
                     TiviSettingsSection.GENERAL -> GeneralSettingsPane(settings, callbacks)
                     TiviSettingsSection.PLAYLISTS -> PlaylistsSettingsPane(settings, playlists, isPlaylistBusy, callbacks)
-                    TiviSettingsSection.EPG -> EpgSettingsPane(settings, playlists, epgProgramCount, isPlaylistBusy, callbacks)
+                    TiviSettingsSection.EPG -> EpgSettingsPane(settings, playlists, epgSources, epgProgramCount, isPlaylistBusy, callbacks)
                     TiviSettingsSection.APPEARANCE -> AppearanceSettingsPane(settings, callbacks)
                     TiviSettingsSection.PLAYBACK -> PlaybackSettingsPane(settings, callbacks)
                     TiviSettingsSection.REMOTE_CONTROL -> RemoteControlSettingsPane(settings, callbacks)

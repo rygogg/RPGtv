@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -34,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,6 +59,7 @@ import com.example.data.local.BufferSizeMode
 import com.example.data.local.ChannelSortOrder
 import com.example.data.local.DecoderMode
 import com.example.data.local.EpgDensity
+import com.example.data.local.EpgSourceEntity
 import com.example.data.local.GroupSortOrder
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.SubtitlePreferenceMode
@@ -81,7 +87,13 @@ data class SettingsCallbacks(
     val onDeletePlaylist: (PlaylistEntity) -> Unit,
     val onRefreshAllPlaylistsVod: () -> Unit,
     val onSyncAllEpg: () -> Unit,
-    val onSyncManualEpgUrl: (String) -> Unit,
+    val onAddEpgSource: (String, String) -> Unit,
+    val onSyncEpgSource: (EpgSourceEntity) -> Unit,
+    val onUpdateEpgSource: (EpgSourceEntity, String, String) -> Unit,
+    val onToggleEpgSource: (EpgSourceEntity, Boolean) -> Unit,
+    val onDeleteEpgSource: (EpgSourceEntity) -> Unit,
+    val onSyncPlaylistEpg: (PlaylistEntity) -> Unit,
+    val onUpdatePlaylistEpgUrl: (PlaylistEntity, String) -> Unit,
     val onClearEpgCache: () -> Unit,
     val onClearWatchHistory: () -> Unit,
     val onClearAppCache: () -> Unit,
@@ -329,62 +341,400 @@ fun PlaylistsSettingsPane(
 fun EpgSettingsPane(
     settings: AppSettings,
     playlists: List<PlaylistEntity>,
+    epgSources: List<EpgSourceEntity>,
     epgProgramCount: Int,
     isPlaylistBusy: Boolean,
     callbacks: SettingsCallbacks
 ) {
+    var manualEpgName by remember { mutableStateOf("") }
     var manualEpgUrl by remember { mutableStateOf("") }
-    val activeEpgSources = remember(playlists) {
-        playlists.filter { it.epgUrl.startsWith("http", ignoreCase = true) }
-    }
+    var editingCustomId by remember { mutableStateOf<Long?>(null) }
+    var editCustomName by remember { mutableStateOf("") }
+    var editCustomUrl by remember { mutableStateOf("") }
+    var editingPlaylistId by remember { mutableStateOf<Long?>(null) }
+    var editPlaylistUrl by remember { mutableStateOf("") }
 
-    TiviSettingsGroupCard(title = "EPG Sources & Sync") {
+    val dateFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
+    val activeHttpFeedCount = remember(epgSources, playlists) {
+        epgSources.count { it.isEnabled && it.url.startsWith("http", ignoreCase = true) } +
+            playlists.count { it.epgUrl.startsWith("http", ignoreCase = true) }
+    }
+    val totalProvidersCount = epgSources.size + playlists.size
+
+    TiviSettingsGroupCard(title = "EPG Providers ($totalProvidersCount)") {
         TiviSettingsActionRow(
-            title = if (isPlaylistBusy) "Updating EPG..." else "Update EPG Now",
-            subtitle = "$epgProgramCount cached programs • ${activeEpgSources.size} XMLTV feed(s) configured",
+            title = if (isPlaylistBusy) "Updating EPG Providers..." else "Update All EPG Providers Now",
+            subtitle = "$epgProgramCount cached programs • $activeHttpFeedCount active XMLTV feed(s)",
             icon = Icons.Filled.Refresh,
             onClick = { if (!isPlaylistBusy) callbacks.onSyncAllEpg() },
             modifier = Modifier.testTag("settings_update_epg_now_btn")
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = manualEpgUrl,
-                onValueChange = { manualEpgUrl = it },
-                label = { Text("Add / Sync XMLTV EPG URL (.xml or .xml.gz)") },
-                leadingIcon = { Icon(Icons.Filled.RssFeed, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
+
+        if (totalProvidersCount == 0) {
+            Text(
+                text = "No EPG providers configured yet. Add a custom XMLTV EPG provider below or connect an IPTV playlist.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Button(
-                onClick = {
-                    if (manualEpgUrl.startsWith("http", ignoreCase = true)) {
-                        callbacks.onSyncManualEpgUrl(manualEpgUrl.trim())
-                        manualEpgUrl = ""
-                    }
-                },
-                enabled = !isPlaylistBusy && manualEpgUrl.startsWith("http", ignoreCase = true),
-                modifier = Modifier.tvFocusRing(RoundedCornerShape(24.dp))
-            ) {
-                Text("Sync")
-            }
         }
-        if (activeEpgSources.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Detected Playlist EPG Feeds", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                activeEpgSources.forEach { pl ->
-                    Text(
-                        text = "• ${pl.name}: ${pl.epgUrl}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+
+        // Custom / Standalone XMLTV EPG Providers
+        epgSources.forEach { src ->
+            val isEditing = editingCustomId == src.id
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BroadcastSurfaceElevated.copy(alpha = if (src.isEnabled) 0.58f else 0.3f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = if (src.lastError.isNotBlank()) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                        shape = RoundedCornerShape(10.dp)
                     )
+                    .testTag("epg_provider_custom_${src.id}")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.RssFeed,
+                            contentDescription = null,
+                            tint = if (src.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = src.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = if (src.isEnabled) StadiumEmerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = if (src.isEnabled) "CUSTOM XMLTV" else "DISABLED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (src.isEnabled) StadiumEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = src.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val syncSummary = if (src.lastSyncedMs > 0L) {
+                                "${src.programCount} programs • Synced ${dateFmt.format(Date(src.lastSyncedMs))}"
+                            } else {
+                                "Not synced yet"
+                            }
+                            Text(
+                                text = syncSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+                            )
+                            if (src.lastError.isNotBlank()) {
+                                Text(
+                                    text = "Error: ${src.lastError}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = src.isEnabled,
+                            onCheckedChange = { callbacks.onToggleEpgSource(src, it) },
+                            modifier = Modifier
+                                .tvFocusRing(RoundedCornerShape(24.dp))
+                                .testTag("epg_provider_toggle_${src.id}")
+                        )
+                        IconButton(
+                            onClick = { callbacks.onSyncEpgSource(src) },
+                            enabled = !isPlaylistBusy && src.url.startsWith("http", ignoreCase = true),
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("epg_provider_sync_${src.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh ${src.name}",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (isEditing) {
+                                    editingCustomId = null
+                                } else {
+                                    editingCustomId = src.id
+                                    editCustomName = src.name
+                                    editCustomUrl = src.url
+                                }
+                            },
+                            enabled = !isPlaylistBusy,
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("epg_provider_edit_${src.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isEditing) Icons.Filled.Close else Icons.Filled.Edit,
+                                contentDescription = if (isEditing) "Cancel editing ${src.name}" else "Edit ${src.name}",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = { callbacks.onDeleteEpgSource(src) },
+                            enabled = !isPlaylistBusy,
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("epg_provider_delete_${src.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = "Delete ${src.name}",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+
+                    if (isEditing) {
+                        OutlinedTextField(
+                            value = editCustomName,
+                            onValueChange = { editCustomName = it },
+                            label = { Text("Provider Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editCustomUrl,
+                            onValueChange = { editCustomUrl = it },
+                            label = { Text("XMLTV EPG URL (.xml or .xml.gz)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (editCustomUrl.trim().startsWith("http", ignoreCase = true)) {
+                                        callbacks.onUpdateEpgSource(src, editCustomName, editCustomUrl.trim())
+                                        editingCustomId = null
+                                    }
+                                },
+                                enabled = !isPlaylistBusy && editCustomUrl.trim().startsWith("http", ignoreCase = true),
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(24.dp))
+                            ) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save & Sync")
+                            }
+                            OutlinedButton(
+                                onClick = { editingCustomId = null },
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(24.dp))
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    }
                 }
             }
+        }
+
+        // Playlist-linked EPG Providers (always visible for every playlist!)
+        playlists.forEach { pl ->
+            val hasHttpEpg = pl.epgUrl.startsWith("http", ignoreCase = true)
+            val isEditing = editingPlaylistId == pl.id
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BroadcastSurfaceElevated.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                    .testTag("epg_provider_playlist_${pl.id}")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlaylistPlay,
+                            contentDescription = null,
+                            tint = if (hasHttpEpg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${pl.name} EPG",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = if (hasHttpEpg) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = "${pl.type} EPG",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hasHttpEpg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (hasHttpEpg) pl.epgUrl else "No XMLTV EPG URL configured — tap Edit to assign one",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasHttpEpg) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { callbacks.onSyncPlaylistEpg(pl) },
+                            enabled = !isPlaylistBusy && hasHttpEpg,
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("epg_provider_playlist_sync_${pl.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh EPG for ${pl.name}",
+                                tint = if (hasHttpEpg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (isEditing) {
+                                    editingPlaylistId = null
+                                } else {
+                                    editingPlaylistId = pl.id
+                                    editPlaylistUrl = pl.epgUrl
+                                }
+                            },
+                            enabled = !isPlaylistBusy,
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("epg_provider_playlist_edit_${pl.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isEditing) Icons.Filled.Close else Icons.Filled.Edit,
+                                contentDescription = if (isEditing) "Cancel editing EPG URL for ${pl.name}" else "Edit EPG URL for ${pl.name}",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (isEditing) {
+                        OutlinedTextField(
+                            value = editPlaylistUrl,
+                            onValueChange = { editPlaylistUrl = it },
+                            label = { Text("Playlist XMLTV EPG URL (.xml or .xml.gz)") },
+                            placeholder = { Text("https://provider.example/xmltv.php?...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    callbacks.onUpdatePlaylistEpgUrl(pl, editPlaylistUrl.trim())
+                                    editingPlaylistId = null
+                                },
+                                enabled = !isPlaylistBusy,
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(24.dp))
+                            ) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save & Sync")
+                            }
+                            OutlinedButton(
+                                onClick = { editingPlaylistId = null },
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(24.dp))
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    TiviSettingsGroupCard(title = "Add EPG Provider") {
+        OutlinedTextField(
+            value = manualEpgName,
+            onValueChange = { manualEpgName = it },
+            label = { Text("Provider Name (optional)") },
+            placeholder = { Text("e.g., US Sports XMLTV") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_add_epg_name_input")
+        )
+        OutlinedTextField(
+            value = manualEpgUrl,
+            onValueChange = { manualEpgUrl = it },
+            label = { Text("XMLTV EPG URL (.xml or .xml.gz)") },
+            placeholder = { Text("https://epg.example/guide.xml.gz") },
+            leadingIcon = { Icon(Icons.Filled.RssFeed, contentDescription = null) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_add_epg_url_input")
+        )
+        Button(
+            onClick = {
+                if (manualEpgUrl.trim().startsWith("http", ignoreCase = true)) {
+                    callbacks.onAddEpgSource(manualEpgName.trim(), manualEpgUrl.trim())
+                    manualEpgName = ""
+                    manualEpgUrl = ""
+                }
+            },
+            enabled = !isPlaylistBusy && manualEpgUrl.trim().startsWith("http", ignoreCase = true),
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusRing(RoundedCornerShape(24.dp))
+                .testTag("settings_add_epg_submit_btn")
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add & Sync EPG Provider")
         }
     }
 

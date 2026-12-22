@@ -9,6 +9,7 @@ import com.example.data.local.AspectRatioMode
 import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgDensity
 import com.example.data.local.EpgProgramEntity
+import com.example.data.local.EpgSourceEntity
 import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.GroupCount
 import com.example.data.local.PlaylistEntity
@@ -155,6 +156,12 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     )
 
     val playlists: StateFlow<List<PlaylistEntity>> = repository.playlistsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val epgSources: StateFlow<List<EpgSourceEntity>> = repository.epgSourcesFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
@@ -1015,14 +1022,101 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun syncManualEpgUrl(epgUrl: String) {
-        if (epgUrl.isBlank()) return
+        addAndSyncEpgSource(name = "", epgUrl = epgUrl)
+    }
+
+    fun addAndSyncEpgSource(name: String, epgUrl: String) {
+        val cleanUrl = epgUrl.trim()
+        if (!cleanUrl.startsWith("http", ignoreCase = true)) {
+            _statusMessage.value = "Enter a valid http:// or https:// XMLTV EPG URL"
+            return
+        }
         viewModelScope.launch {
             _isPlaylistBusy.value = true
-            val res = repository.syncEpgFromUrl(epgUrl, settings.value.customUserAgent)
+            val saved = repository.addOrUpdateEpgSource(name = name, url = cleanUrl)
+            val res = repository.syncEpgSource(saved, settings.value.customUserAgent)
             _isPlaylistBusy.value = false
             _statusMessage.value = res.fold(
-                onSuccess = { "Synced $it XMLTV programs" },
-                onFailure = { "EPG sync failed: ${errMsg(it)}" }
+                onSuccess = { "Saved \"${saved.name}\" & synced $it XMLTV programs" },
+                onFailure = { "Saved \"${saved.name}\" (sync error: ${errMsg(it)})" }
+            )
+        }
+    }
+
+    fun syncEpgSource(source: EpgSourceEntity) {
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val res = repository.syncEpgSource(source, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = res.fold(
+                onSuccess = { "${source.name}: synced $it programs" },
+                onFailure = { "${source.name} sync failed: ${errMsg(it)}" }
+            )
+        }
+    }
+
+    fun updateEpgSource(source: EpgSourceEntity, newName: String, newUrl: String) {
+        val cleanUrl = newUrl.trim()
+        if (!cleanUrl.startsWith("http", ignoreCase = true)) {
+            _statusMessage.value = "Enter a valid http:// or https:// XMLTV EPG URL"
+            return
+        }
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val updated = repository.updateEpgSource(source, newName, cleanUrl)
+            val res = repository.syncEpgSource(updated, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = res.fold(
+                onSuccess = { "Updated \"${updated.name}\" ($it programs)" },
+                onFailure = { "Updated \"${updated.name}\" (sync error: ${errMsg(it)})" }
+            )
+        }
+    }
+
+    fun toggleEpgSourceEnabled(source: EpgSourceEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setEpgSourceEnabled(source, enabled)
+        }
+    }
+
+    fun deleteEpgSource(source: EpgSourceEntity) {
+        viewModelScope.launch {
+            repository.deleteEpgSource(source.id)
+            _statusMessage.value = "Removed EPG provider \"${source.name}\""
+        }
+    }
+
+    fun updatePlaylistEpgUrl(playlist: PlaylistEntity, newEpgUrl: String) {
+        viewModelScope.launch {
+            val trimmed = newEpgUrl.trim()
+            repository.updatePlaylistEpgUrl(playlist.id, trimmed)
+            if (trimmed.startsWith("http", ignoreCase = true)) {
+                _isPlaylistBusy.value = true
+                val res = repository.syncEpgFromUrl(trimmed, settings.value.customUserAgent)
+                _isPlaylistBusy.value = false
+                _statusMessage.value = res.fold(
+                    onSuccess = { "Updated EPG for ${playlist.name} ($it programs)" },
+                    onFailure = { "Saved EPG URL for ${playlist.name} (sync error: ${errMsg(it)})" }
+                )
+            } else {
+                _statusMessage.value = "Updated EPG URL for ${playlist.name}"
+            }
+        }
+    }
+
+    fun syncPlaylistEpg(playlist: PlaylistEntity) {
+        val url = playlist.epgUrl.trim()
+        if (!url.startsWith("http", ignoreCase = true)) {
+            _statusMessage.value = "${playlist.name} has no XMLTV URL configured yet — tap Edit to add one"
+            return
+        }
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            val res = repository.syncEpgFromUrl(url, settings.value.customUserAgent)
+            _isPlaylistBusy.value = false
+            _statusMessage.value = res.fold(
+                onSuccess = { "${playlist.name} EPG synced ($it programs)" },
+                onFailure = { "${playlist.name} EPG sync failed: ${errMsg(it)}" }
             )
         }
     }
@@ -1060,23 +1154,32 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun syncAllEpg() {
-        val urls = playlists.value.map { it.epgUrl.trim() }
-            .filter { it.startsWith("http", ignoreCase = true) }
+        val enabledCustomSources = epgSources.value.filter { it.isEnabled && it.url.startsWith("http", ignoreCase = true) }
+        val customUrlsLower = enabledCustomSources.map { it.url.trim().lowercase(Locale.US) }.toSet()
+        val playlistUrls = playlists.value
+            .map { it.epgUrl.trim() }
+            .filter { it.startsWith("http", ignoreCase = true) && it.lowercase(Locale.US) !in customUrlsLower }
             .distinct()
-        if (urls.isEmpty()) {
-            _statusMessage.value = "No XMLTV EPG URLs found in your playlists yet"
+
+        if (enabledCustomSources.isEmpty() && playlistUrls.isEmpty()) {
+            _statusMessage.value = "No active XMLTV EPG providers found yet — add an EPG URL to sync"
             return
         }
         viewModelScope.launch {
             _isPlaylistBusy.value = true
             var total = 0
-            for (url in urls) {
+            for (src in enabledCustomSources) {
+                repository.syncEpgSource(src, settings.value.customUserAgent).onSuccess { count ->
+                    total += count
+                }
+            }
+            for (url in playlistUrls) {
                 repository.syncEpgFromUrl(url, settings.value.customUserAgent).onSuccess { count ->
                     total += count
                 }
             }
             _isPlaylistBusy.value = false
-            _statusMessage.value = "EPG updated ($total programs synced)"
+            _statusMessage.value = "EPG updated across ${enabledCustomSources.size + playlistUrls.size} provider(s) ($total programs)"
         }
     }
 

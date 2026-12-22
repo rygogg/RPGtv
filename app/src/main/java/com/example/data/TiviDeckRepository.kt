@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgProgramEntity
+import com.example.data.local.EpgSourceEntity
 import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.GroupCount
 import com.example.data.local.PlaylistEntity
@@ -56,6 +57,7 @@ class TiviDeckRepository(
     private val playlistDao = db.playlistDao()
     private val channelDao = db.channelDao()
     private val epgDao = db.epgDao()
+    private val epgSourceDao = db.epgSourceDao()
     private val followedDao = db.followedSportsDao()
     private val recordingDao = db.scheduledRecordingDao()
     private val vodMovieDao = db.vodMovieDao()
@@ -69,6 +71,7 @@ class TiviDeckRepository(
 
     // Live TV Flows
     val playlistsFlow: Flow<List<PlaylistEntity>> = playlistDao.observeAll()
+    val epgSourcesFlow: Flow<List<EpgSourceEntity>> = epgSourceDao.observeAll()
     val totalChannelCountFlow: Flow<Int> = channelDao.observeTotalVisibleCount()
     val groupCountsFlow: Flow<List<GroupCount>> = channelDao.observeGroupCounts()
     val sportsChannelsFlow: Flow<List<ChannelEntity>> = combine(
@@ -490,6 +493,76 @@ class TiviDeckRepository(
                 }
             }
         }
+    }
+
+    suspend fun addOrUpdateEpgSource(name: String, url: String): EpgSourceEntity = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        val derivedName = name.trim().ifBlank {
+            cleanUrl.toHttpUrlOrNull()?.host?.removePrefix("www.")?.ifBlank { "XMLTV EPG" } ?: "XMLTV EPG"
+        }
+        val existing = epgSourceDao.findByUrl(cleanUrl)
+        if (existing != null) {
+            val updated = existing.copy(
+                name = if (name.isNotBlank()) name.trim() else existing.name,
+                url = cleanUrl,
+                isEnabled = true
+            )
+            epgSourceDao.update(updated)
+            updated
+        } else {
+            val newEntity = EpgSourceEntity(
+                name = derivedName,
+                url = cleanUrl,
+                isEnabled = true
+            )
+            val id = epgSourceDao.insert(newEntity)
+            newEntity.copy(id = id)
+        }
+    }
+
+    suspend fun updateEpgSource(source: EpgSourceEntity, newName: String, newUrl: String): EpgSourceEntity =
+        withContext(Dispatchers.IO) {
+            val cleanUrl = newUrl.trim()
+            val cleanName = newName.trim().ifBlank { source.name }
+            val updated = source.copy(name = cleanName, url = cleanUrl, lastError = "")
+            epgSourceDao.update(updated)
+            updated
+        }
+
+    suspend fun setEpgSourceEnabled(source: EpgSourceEntity, enabled: Boolean) = withContext(Dispatchers.IO) {
+        epgSourceDao.update(source.copy(isEnabled = enabled))
+    }
+
+    suspend fun deleteEpgSource(id: Long) = withContext(Dispatchers.IO) {
+        epgSourceDao.deleteById(id)
+    }
+
+    suspend fun syncEpgSource(source: EpgSourceEntity, userAgent: String): Result<Int> = withContext(Dispatchers.IO) {
+        val result = syncEpgFromUrl(source.url, userAgent)
+        result.fold(
+            onSuccess = { count ->
+                epgSourceDao.update(
+                    source.copy(
+                        programCount = count,
+                        lastSyncedMs = System.currentTimeMillis(),
+                        lastError = ""
+                    )
+                )
+            },
+            onFailure = { err ->
+                epgSourceDao.update(
+                    source.copy(
+                        lastSyncedMs = System.currentTimeMillis(),
+                        lastError = err.message ?: "Sync failed"
+                    )
+                )
+            }
+        )
+        result
+    }
+
+    suspend fun updatePlaylistEpgUrl(playlistId: Long, epgUrl: String) = withContext(Dispatchers.IO) {
+        playlistDao.updateEpgUrl(playlistId, epgUrl.trim())
     }
 
     suspend fun refreshPlaylist(playlist: PlaylistEntity, userAgent: String): Result<PlaylistImportOutcome> =

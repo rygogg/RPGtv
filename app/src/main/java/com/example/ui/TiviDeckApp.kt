@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgProgramEntity
+import com.example.data.local.EpgSourceEntity
 import com.example.data.local.GroupCount
 import com.example.data.sports.EventPhase
 import com.example.data.trakt.TraktSession
@@ -122,7 +123,8 @@ private enum class AppDestination(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val group: SidebarGroup,
-    val showInCompactBar: Boolean = false
+    val showInCompactBar: Boolean = false,
+    val showInSidebar: Boolean = true
 ) {
     DISCOVER("discover", "Discover", Icons.Filled.Explore, Icons.Outlined.Explore, SidebarGroup.STREAMING, true),
     MOVIES("movies", "Movies", Icons.Filled.LocalMovies, Icons.Outlined.LocalMovies, SidebarGroup.STREAMING, true),
@@ -132,7 +134,7 @@ private enum class AppDestination(
     SPORTS_HUB("sports_hub", "Sports", Icons.Filled.SportsScore, Icons.Outlined.SportsScore, SidebarGroup.LIVE_TV, false),
     MULTIVIEW("multiview", "Multiview", Icons.Filled.GridView, Icons.Outlined.GridView, SidebarGroup.LIVE_TV, false),
     TRAKT("trakt", "Trakt", Icons.Filled.Movie, Icons.Outlined.Movie, SidebarGroup.LIBRARY, false),
-    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay, SidebarGroup.LIBRARY, false),
+    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay, SidebarGroup.LIBRARY, false, showInSidebar = false),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, SidebarGroup.LIBRARY, false)
 }
 
@@ -141,6 +143,7 @@ private enum class AppDestination(
 fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val epgSources by viewModel.epgSources.collectAsStateWithLifecycle()
     val totalChannelCount by viewModel.totalChannelCount.collectAsStateWithLifecycle()
     val groupCounts by viewModel.groupCounts.collectAsStateWithLifecycle()
     val quickChannels by viewModel.quickChannels.collectAsStateWithLifecycle()
@@ -207,23 +210,30 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 // Give Android TV remote immediate visible focus on the left rail once splash ends
                 LaunchedEffect(showSplash, useNavigationRail) {
                     if (!showSplash && useNavigationRail) {
-                        runCatching { navRailRequesters[currentTab]?.requestFocus() }
+                        val focusDest = if (currentTab.showInSidebar) currentTab else AppDestination.SETTINGS
+                        runCatching { navRailRequesters[focusDest]?.requestFocus() }
                     }
                 }
 
-                // TiviMate / Nuvio-style TV Back behavior: Back inside a screen returns focus to the sidebar!
+                // TiviMate / Nuvio-style TV Back behavior:
+                // - From Playlists sub-screen, Back returns to Settings.
+                // - Otherwise Back inside a screen returns focus to the sidebar (TV) or Discover (phone).
                 BackHandler(
                     enabled = activePlayback == null &&
                         activeVodDetail == null &&
                         sportsUiState.activeMatchCentre == null &&
                         !showSplash &&
                         (
-                            (useNavigationRail && settings.tvBackToSidebar && !isNavRailFocused) ||
+                            currentTab == AppDestination.PLAYLISTS ||
+                                (useNavigationRail && settings.tvBackToSidebar && !isNavRailFocused) ||
                                 (!useNavigationRail && currentTab != AppDestination.DISCOVER)
                             )
                 ) {
-                    if (useNavigationRail) {
-                        runCatching { navRailRequesters[currentTab]?.requestFocus() }
+                    if (currentTab == AppDestination.PLAYLISTS) {
+                        currentTabName = AppDestination.SETTINGS.name
+                    } else if (useNavigationRail) {
+                        val focusDest = if (currentTab.showInSidebar) currentTab else AppDestination.SETTINGS
+                        runCatching { navRailRequesters[focusDest]?.requestFocus() }
                     } else {
                         currentTabName = AppDestination.DISCOVER.name
                     }
@@ -258,6 +268,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 quickChannels = quickChannels,
                                 sportsChannels = sportsChannels,
                                 playlists = playlists,
+                                epgSources = epgSources,
                                 epgPrograms = epgPrograms,
                                 epgByTvgId = epgByTvgId,
                                 settings = settings,
@@ -334,6 +345,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             quickChannels = quickChannels,
                             sportsChannels = sportsChannels,
                             playlists = playlists,
+                            epgSources = epgSources,
                             epgPrograms = epgPrograms,
                             epgByTvgId = epgByTvgId,
                             settings = settings,
@@ -375,8 +387,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
-                        AppDestination.entries.filter { !it.showInCompactBar }.forEach { dest ->
-                            val selected = currentTab == dest
+                        AppDestination.entries.filter { !it.showInCompactBar && it.showInSidebar }.forEach { dest ->
+                            val selected = currentTab == dest || (currentTab == AppDestination.PLAYLISTS && dest == AppDestination.SETTINGS)
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else BroadcastSurface,
@@ -577,8 +589,8 @@ private fun TvSideNavigationRail(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
             )
 
-            AppDestination.entries.filter { it.group == group }.forEach { dest ->
-                val selected = currentTab == dest
+            AppDestination.entries.filter { it.group == group && it.showInSidebar }.forEach { dest ->
+                val selected = currentTab == dest || (currentTab == AppDestination.PLAYLISTS && dest == AppDestination.SETTINGS)
                 val requester = requesters[dest] ?: remember { FocusRequester() }
                 val trailingCount = when (dest) {
                     AppDestination.MOVIES -> if (totalMovieCount > 0) formatCompactCount(totalMovieCount) else null
@@ -696,6 +708,7 @@ private fun MainTabContent(
     quickChannels: List<ChannelEntity>,
     sportsChannels: List<ChannelEntity>,
     playlists: List<com.example.data.local.PlaylistEntity>,
+    epgSources: List<EpgSourceEntity>,
     epgPrograms: List<EpgProgramEntity>,
     epgByTvgId: Map<String, List<EpgProgramEntity>>,
     settings: com.example.data.local.AppSettings,
@@ -961,14 +974,21 @@ private fun MainTabContent(
         AppDestination.PLAYLISTS -> {
             PlaylistManagerScreen(
                 playlists = playlists,
+                epgSources = epgSources,
                 isBusy = isPlaylistBusy,
                 onAddM3u = viewModel::addM3uPlaylist,
                 onAddXtream = viewModel::addXtreamPlaylist,
                 onAddStalker = viewModel::addStalkerPortal,
-                onSyncEpgUrl = viewModel::syncManualEpgUrl,
+                onAddEpgSource = viewModel::addAndSyncEpgSource,
+                onSyncEpgSource = viewModel::syncEpgSource,
+                onToggleEpgSource = viewModel::toggleEpgSourceEnabled,
+                onDeleteEpgSource = viewModel::deleteEpgSource,
+                onSyncPlaylistEpg = viewModel::syncPlaylistEpg,
+                onUpdatePlaylistEpgUrl = viewModel::updatePlaylistEpgUrl,
                 onLoadOpenDemo = viewModel::loadOpenDemoStreams,
                 onRefreshPlaylist = viewModel::refreshPlaylist,
                 onDeletePlaylist = viewModel::deletePlaylist,
+                onBack = { onNavigateToTab(AppDestination.SETTINGS) },
                 modifier = modifier
             )
         }
@@ -986,7 +1006,13 @@ private fun MainTabContent(
                     onDeletePlaylist = viewModel::deletePlaylist,
                     onRefreshAllPlaylistsVod = viewModel::refreshAllPlaylistsForVod,
                     onSyncAllEpg = viewModel::syncAllEpg,
-                    onSyncManualEpgUrl = viewModel::syncManualEpgUrl,
+                    onAddEpgSource = viewModel::addAndSyncEpgSource,
+                    onSyncEpgSource = viewModel::syncEpgSource,
+                    onUpdateEpgSource = viewModel::updateEpgSource,
+                    onToggleEpgSource = viewModel::toggleEpgSourceEnabled,
+                    onDeleteEpgSource = viewModel::deleteEpgSource,
+                    onSyncPlaylistEpg = viewModel::syncPlaylistEpg,
+                    onUpdatePlaylistEpgUrl = viewModel::updatePlaylistEpgUrl,
                     onClearEpgCache = viewModel::clearEpgCache,
                     onClearWatchHistory = viewModel::clearWatchHistory,
                     onClearAppCache = viewModel::clearAppCache,
@@ -1002,6 +1028,7 @@ private fun MainTabContent(
             SettingsScreen(
                 settings = settings,
                 playlists = playlists,
+                epgSources = epgSources,
                 totalChannels = totalChannelCount,
                 totalMovies = totalMovies,
                 totalSeries = totalSeries,

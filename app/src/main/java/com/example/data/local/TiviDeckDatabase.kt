@@ -17,15 +17,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VodMovieEntity::class,
         VodSeriesEntity::class,
         VodEpisodeEntity::class,
-        VodCatalogSourceEntity::class
+        VodCatalogSourceEntity::class,
+        EpgSourceEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class TiviDeckDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun channelDao(): ChannelDao
     abstract fun epgDao(): EpgDao
+    abstract fun epgSourceDao(): EpgSourceDao
     abstract fun followedSportsDao(): FollowedSportsDao
     abstract fun scheduledRecordingDao(): ScheduledRecordingDao
     abstract fun vodMovieDao(): VodMovieDao
@@ -146,6 +148,25 @@ abstract class TiviDeckDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `epg_sources` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `programCount` INTEGER NOT NULL,
+                        `lastSyncedMs` INTEGER NOT NULL,
+                        `lastError` TEXT NOT NULL,
+                        `addedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): TiviDeckDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -153,7 +174,7 @@ abstract class TiviDeckDatabase : RoomDatabase() {
                     TiviDeckDatabase::class.java,
                     "tivideck.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
