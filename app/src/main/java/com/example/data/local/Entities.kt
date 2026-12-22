@@ -16,6 +16,8 @@ data class PlaylistEntity(
     val macAddress: String = "",
     val userAgent: String = "",
     val channelCount: Int = 0,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
     val lastUpdatedMs: Long = System.currentTimeMillis(),
     val isEnabled: Boolean = true
 )
@@ -93,4 +95,106 @@ data class ScheduledRecordingEntity(
     val isTeamRule: Boolean = false,
     val teamName: String = "",
     val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "vod_movies",
+    indices = [
+        Index("playlistId"),
+        Index("categoryName"),
+        Index("streamingServiceTag"),
+        Index("isFavorite"),
+        Index("lastWatchedMs"),
+        Index("addedAtMs")
+    ]
+)
+data class VodMovieEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val playlistId: Long,
+    val playlistName: String = "",
+    val externalId: String = "",
+    val title: String,
+    val categoryName: String = "Movies",
+    val streamUrl: String,
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val plot: String = "",
+    val year: String = "",
+    val rating: Double = 0.0,
+    val durationMinutes: Int = 0,
+    val qualityTag: String = "HD",
+    val containerExtension: String = "mp4",
+    val streamingServiceTag: String = "",
+    val addedAtMs: Long = 0L,
+    val isFavorite: Boolean = false,
+    val lastWatchedMs: Long = 0L,
+    val resumePositionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Entity(
+    tableName = "vod_series",
+    indices = [
+        Index("playlistId"),
+        Index("categoryName"),
+        Index("streamingServiceTag"),
+        Index("isFavorite"),
+        Index("lastWatchedMs"),
+        Index("addedAtMs")
+    ]
+)
+data class VodSeriesEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val playlistId: Long,
+    val playlistName: String = "",
+    val externalId: String = "",
+    val title: String,
+    val categoryName: String = "Series",
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val plot: String = "",
+    val year: String = "",
+    val rating: Double = 0.0,
+    val genre: String = "",
+    val cast: String = "",
+    val streamingServiceTag: String = "",
+    val addedAtMs: Long = 0L,
+    val isFavorite: Boolean = false,
+    val lastWatchedMs: Long = 0L,
+    val episodeCount: Int = 0
+)
+
+@Entity(
+    tableName = "vod_episodes",
+    indices = [
+        Index("seriesId"),
+        Index("playlistId"),
+        Index("seasonNumber")
+    ]
+)
+data class VodEpisodeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val seriesId: Long,
+    val playlistId: Long,
+    val externalId: String = "",
+    val seasonNumber: Int = 1,
+    val episodeNumber: Int = 1,
+    val title: String,
+    val streamUrl: String,
+    val stillUrl: String = "",
+    val plot: String = "",
+    val durationText: String = "",
+    val containerExtension: String = "mp4",
+    val lastWatchedMs: Long = 0L,
+    val resumePositionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Entity(tableName = "vod_catalog_sources")
+data class VodCatalogSourceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val manifestUrl: String,
+    val isEnabled: Boolean = true,
+    val addedAtMs: Long = System.currentTimeMillis()
 )

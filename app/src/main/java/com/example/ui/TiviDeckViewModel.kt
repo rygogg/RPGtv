@@ -15,6 +15,9 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.ScheduledRecordingEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.TiviDeckDatabase
+import com.example.data.local.VodEpisodeEntity
+import com.example.data.local.VodMovieEntity
+import com.example.data.local.VodSeriesEntity
 import com.example.data.parser.M3uParser
 import com.example.data.sports.ChannelMatcher
 import com.example.data.sports.EventPhase
@@ -34,6 +37,7 @@ import com.example.data.updater.UpdateInstallState
 import com.example.ui.theme.AccentPreset
 import java.io.File
 import com.example.ui.trakt.TraktController
+import com.example.ui.vod.VodController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -62,6 +66,11 @@ data class PlaybackSession(
     val programTitle: String,
     val programSubtitle: String = "",
     val isCatchup: Boolean = false,
+    val isVod: Boolean = false,
+    val vodMovieId: Long? = null,
+    val vodSeriesId: Long? = null,
+    val vodEpisodeId: Long? = null,
+    val resumePositionMs: Long = 0L,
     val associatedEvent: SportEvent? = null
 )
 
@@ -115,6 +124,15 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             scope = viewModelScope,
             api = traktApiClient,
             tokenStore = traktTokenStore,
+            onStatus = { _statusMessage.value = it }
+        )
+    }
+
+    val vod: VodController by lazy {
+        VodController(
+            scope = viewModelScope,
+            repository = repository,
+            userAgentProvider = { settings.value.customUserAgent },
             onStatus = { _statusMessage.value = it }
         )
     }
@@ -409,13 +427,113 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         trakt.onPlaybackStarted(program.title)
     }
 
-    fun closePlayer(progressPercent: Float = 0f) {
+    fun playVodMovie(movie: VodMovieEntity, startFromBeginning: Boolean = false) {
+        val resumeMs = if (startFromBeginning) 0L else movie.resumePositionMs
+        val subtitleParts = buildList {
+            if (movie.year.isNotBlank()) add(movie.year)
+            add(movie.categoryName)
+            if (movie.playlistName.isNotBlank()) add(movie.playlistName)
+        }
+        val syntheticChannel = ChannelEntity(
+            id = -movie.id,
+            playlistId = movie.playlistId,
+            playlistName = movie.playlistName,
+            name = movie.title,
+            streamUrl = movie.streamUrl,
+            logoUrl = movie.posterUrl,
+            groupTitle = movie.categoryName,
+            qualityTag = movie.qualityTag,
+            isFavorite = movie.isFavorite
+        )
+        _activePlayback.value = PlaybackSession(
+            channel = syntheticChannel,
+            streamUrl = movie.streamUrl,
+            programTitle = movie.title,
+            programSubtitle = subtitleParts.joinToString(" • "),
+            isCatchup = false,
+            isVod = true,
+            vodMovieId = movie.id,
+            resumePositionMs = resumeMs
+        )
+        viewModelScope.launch {
+            repository.saveMovieProgress(movie.id, resumeMs, movie.durationMs)
+        }
+        trakt.onPlaybackStarted(movie.title)
+    }
+
+    fun playVodEpisode(
+        series: VodSeriesEntity,
+        episode: VodEpisodeEntity,
+        startFromBeginning: Boolean = false
+    ) {
+        val resumeMs = if (startFromBeginning) 0L else episode.resumePositionMs
+        val code = "S${episode.seasonNumber.toString().padStart(2, '0')}E${episode.episodeNumber.toString().padStart(2, '0')}"
+        val syntheticChannel = ChannelEntity(
+            id = -episode.id,
+            playlistId = series.playlistId,
+            playlistName = series.playlistName,
+            name = series.title,
+            streamUrl = episode.streamUrl,
+            logoUrl = episode.stillUrl.ifBlank { series.posterUrl },
+            groupTitle = series.categoryName,
+            qualityTag = "HD",
+            isFavorite = series.isFavorite
+        )
+        _activePlayback.value = PlaybackSession(
+            channel = syntheticChannel,
+            streamUrl = episode.streamUrl,
+            programTitle = "${series.title} • $code",
+            programSubtitle = episode.title,
+            isCatchup = false,
+            isVod = true,
+            vodSeriesId = series.id,
+            vodEpisodeId = episode.id,
+            resumePositionMs = resumeMs
+        )
+        viewModelScope.launch {
+            repository.saveEpisodeProgress(series.id, episode.id, resumeMs, episode.durationMs)
+        }
+        trakt.onPlaybackStarted("${series.title} $code")
+    }
+
+    fun closePlayer(progressPercent: Float = 0f, positionMs: Long = 0L, durationMs: Long = 0L) {
+        val session = _activePlayback.value
+        if (session != null && session.isVod) {
+            viewModelScope.launch {
+                val savePos = if (durationMs > 0L && positionMs > (durationMs * 0.94f).toLong()) 0L else positionMs
+                session.vodMovieId?.let { movieId ->
+                    repository.saveMovieProgress(movieId, savePos, durationMs)
+                }
+                val sid = session.vodSeriesId
+                val eid = session.vodEpisodeId
+                if (sid != null && eid != null) {
+                    repository.saveEpisodeProgress(sid, eid, savePos, durationMs)
+                }
+            }
+        }
         trakt.onPlaybackStopped(progressPercent)
         _activePlayback.value = null
     }
 
     fun tuneAdjacentChannel(delta: Int) {
-        val current = _activePlayback.value?.channel ?: return
+        val session = _activePlayback.value ?: return
+        if (session.isVod) {
+            val detail = vod.activeDetail.value
+            val currentEpId = session.vodEpisodeId
+            if (detail is com.example.ui.vod.ActiveVodDetail.Series && currentEpId != null && detail.episodes.isNotEmpty()) {
+                val idx = detail.episodes.indexOfFirst { it.id == currentEpId }
+                if (idx >= 0) {
+                    val nextIdx = idx + delta
+                    if (nextIdx in detail.episodes.indices) {
+                        playVodEpisode(detail.series, detail.episodes[nextIdx], startFromBeginning = true)
+                    } else {
+                        _statusMessage.value = if (delta > 0) "Reached last episode" else "Already on first episode"
+                    }
+                }
+            }
+            return
+        }
+        val current = session.channel
         val list = filteredChannels.value.ifEmpty { quickChannels.value }
         if (list.isEmpty()) return
         val idx = list.indexOfFirst { it.id == current.id }
@@ -686,6 +804,15 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun formatImportCounts(outcome: com.example.data.PlaylistImportOutcome): String {
+        val parts = buildList {
+            if (outcome.channelCount > 0) add("${outcome.channelCount} live")
+            if (outcome.movieCount > 0) add("${outcome.movieCount} movies")
+            if (outcome.seriesCount > 0) add("${outcome.seriesCount} series")
+        }
+        return if (parts.isEmpty()) "0 items" else parts.joinToString(" • ")
+    }
+
     fun addM3uPlaylist(name: String, urlOrContent: String, epgUrl: String) {
         viewModelScope.launch {
             _isPlaylistBusy.value = true
@@ -693,7 +820,7 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             _isPlaylistBusy.value = false
             result.fold(
                 onSuccess = { outcome ->
-                    _statusMessage.value = "Loaded ${outcome.channelCount} channels into \"$name\""
+                    _statusMessage.value = "Loaded \"$name\": ${formatImportCounts(outcome)}"
                     launchEpgSyncInBackground(outcome.epgUrl)
                 },
                 onFailure = { err ->
@@ -710,7 +837,7 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             _isPlaylistBusy.value = false
             result.fold(
                 onSuccess = { outcome ->
-                    _statusMessage.value = "Connected Xtream Codes: ${outcome.channelCount} live channels loaded"
+                    _statusMessage.value = "Connected \"$name\": ${formatImportCounts(outcome)}"
                     launchEpgSyncInBackground(outcome.epgUrl)
                 },
                 onFailure = { err ->
@@ -751,13 +878,37 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             _isPlaylistBusy.value = false
             res.fold(
                 onSuccess = { outcome ->
-                    _statusMessage.value = "Refreshed ${playlist.name} (${outcome.channelCount} channels)"
+                    _statusMessage.value = "Refreshed ${playlist.name}: ${formatImportCounts(outcome)}"
                     launchEpgSyncInBackground(outcome.epgUrl)
                 },
                 onFailure = { err ->
                     _statusMessage.value = "Refresh failed: ${err.message}"
                 }
             )
+        }
+    }
+
+    fun refreshAllPlaylistsForVod() {
+        val currentPlaylists = playlists.value.filter { it.type == "XTREAM" || (it.type == "M3U" && it.sourceUrl.startsWith("http", ignoreCase = true)) }
+        if (currentPlaylists.isEmpty()) {
+            _statusMessage.value = "Add an M3U or Xtream playlist first to import Movies & Series"
+            return
+        }
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            var movies = 0
+            var series = 0
+            var channels = 0
+            for (pl in currentPlaylists) {
+                val res = repository.refreshPlaylist(pl, settings.value.customUserAgent)
+                res.onSuccess { out ->
+                    channels += out.channelCount
+                    movies += out.movieCount
+                    series += out.seriesCount
+                }
+            }
+            _isPlaylistBusy.value = false
+            _statusMessage.value = "VOD Sync complete: $channels live • $movies movies • $series series"
         }
     }
 

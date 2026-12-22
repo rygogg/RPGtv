@@ -12,6 +12,16 @@ data class GroupCount(
     val channelCount: Int
 )
 
+data class VodCategoryCount(
+    val categoryName: String,
+    val itemCount: Int
+)
+
+data class ServiceCount(
+    val streamingServiceTag: String,
+    val itemCount: Int
+)
+
 @Dao
 interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY lastUpdatedMs DESC")
@@ -146,6 +156,194 @@ interface ChannelDao {
 
     @Query("SELECT COUNT(*) FROM channels")
     suspend fun countAll(): Int
+}
+
+@Dao
+interface VodMovieDao {
+    @Query("SELECT COUNT(*) FROM vod_movies")
+    fun observeTotalCount(): Flow<Int>
+
+    @Query(
+        "SELECT categoryName, COUNT(*) AS itemCount FROM vod_movies GROUP BY categoryName ORDER BY itemCount DESC, categoryName ASC LIMIT 120"
+    )
+    fun observeCategoryCounts(): Flow<List<VodCategoryCount>>
+
+    @Query(
+        "SELECT streamingServiceTag, COUNT(*) AS itemCount FROM vod_movies WHERE streamingServiceTag != '' GROUP BY streamingServiceTag ORDER BY itemCount DESC"
+    )
+    fun observeServiceCounts(): Flow<List<ServiceCount>>
+
+    @Query("SELECT * FROM vod_movies ORDER BY addedAtMs DESC, id DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 150): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies ORDER BY rating DESC, addedAtMs DESC LIMIT :limit")
+    fun observeTopRated(limit: Int = 150): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies ORDER BY title ASC LIMIT :limit")
+    fun observeAlphabetical(limit: Int = 150): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies ORDER BY year DESC, rating DESC LIMIT :limit")
+    fun observeByYear(limit: Int = 150): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies WHERE categoryName = :category COLLATE NOCASE ORDER BY addedAtMs DESC, title ASC LIMIT :limit")
+    fun observeByCategory(category: String, limit: Int = 200): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies WHERE streamingServiceTag = :serviceTag COLLATE NOCASE ORDER BY addedAtMs DESC, title ASC LIMIT :limit")
+    fun observeByService(serviceTag: String, limit: Int = 200): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies WHERE isFavorite = 1 ORDER BY addedAtMs DESC, title ASC LIMIT 200")
+    fun observeFavorites(): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies WHERE lastWatchedMs > 0 ORDER BY lastWatchedMs DESC LIMIT 25")
+    fun observeContinueWatching(): Flow<List<VodMovieEntity>>
+
+    @Query(
+        """
+        SELECT * FROM vod_movies
+        WHERE title LIKE '%' || :query || '%' OR categoryName LIKE '%' || :query || '%'
+        ORDER BY rating DESC, title ASC
+        LIMIT :limit
+        """
+    )
+    fun observeSearch(query: String, limit: Int = 150): Flow<List<VodMovieEntity>>
+
+    @Query("SELECT * FROM vod_movies WHERE title LIKE '%' || :query || '%' ORDER BY rating DESC LIMIT :limit")
+    suspend fun searchOnce(query: String, limit: Int = 10): List<VodMovieEntity>
+
+    @Query("SELECT * FROM vod_movies WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): VodMovieEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(movies: List<VodMovieEntity>)
+
+    @Update
+    suspend fun update(movie: VodMovieEntity)
+
+    @Query("UPDATE vod_movies SET isFavorite = :isFavorite WHERE id = :movieId")
+    suspend fun setFavorite(movieId: Long, isFavorite: Boolean)
+
+    @Query(
+        "UPDATE vod_movies SET lastWatchedMs = :timestampMs, resumePositionMs = :positionMs, durationMs = :durationMs WHERE id = :movieId"
+    )
+    suspend fun updateProgress(movieId: Long, timestampMs: Long, positionMs: Long, durationMs: Long)
+
+    @Query("DELETE FROM vod_movies WHERE playlistId = :playlistId")
+    suspend fun deleteByPlaylist(playlistId: Long)
+}
+
+@Dao
+interface VodSeriesDao {
+    @Query("SELECT COUNT(*) FROM vod_series")
+    fun observeTotalCount(): Flow<Int>
+
+    @Query(
+        "SELECT categoryName, COUNT(*) AS itemCount FROM vod_series GROUP BY categoryName ORDER BY itemCount DESC, categoryName ASC LIMIT 120"
+    )
+    fun observeCategoryCounts(): Flow<List<VodCategoryCount>>
+
+    @Query(
+        "SELECT streamingServiceTag, COUNT(*) AS itemCount FROM vod_series WHERE streamingServiceTag != '' GROUP BY streamingServiceTag ORDER BY itemCount DESC"
+    )
+    fun observeServiceCounts(): Flow<List<ServiceCount>>
+
+    @Query("SELECT * FROM vod_series ORDER BY addedAtMs DESC, id DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 150): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series ORDER BY rating DESC, addedAtMs DESC LIMIT :limit")
+    fun observeTopRated(limit: Int = 150): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series ORDER BY title ASC LIMIT :limit")
+    fun observeAlphabetical(limit: Int = 150): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series ORDER BY year DESC, rating DESC LIMIT :limit")
+    fun observeByYear(limit: Int = 150): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series WHERE categoryName = :category COLLATE NOCASE ORDER BY addedAtMs DESC, title ASC LIMIT :limit")
+    fun observeByCategory(category: String, limit: Int = 200): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series WHERE streamingServiceTag = :serviceTag COLLATE NOCASE ORDER BY addedAtMs DESC, title ASC LIMIT :limit")
+    fun observeByService(serviceTag: String, limit: Int = 200): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series WHERE isFavorite = 1 ORDER BY addedAtMs DESC, title ASC LIMIT 200")
+    fun observeFavorites(): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series WHERE lastWatchedMs > 0 ORDER BY lastWatchedMs DESC LIMIT 25")
+    fun observeContinueWatching(): Flow<List<VodSeriesEntity>>
+
+    @Query(
+        """
+        SELECT * FROM vod_series
+        WHERE title LIKE '%' || :query || '%' OR categoryName LIKE '%' || :query || '%'
+        ORDER BY rating DESC, title ASC
+        LIMIT :limit
+        """
+    )
+    fun observeSearch(query: String, limit: Int = 150): Flow<List<VodSeriesEntity>>
+
+    @Query("SELECT * FROM vod_series WHERE title LIKE '%' || :query || '%' ORDER BY rating DESC LIMIT :limit")
+    suspend fun searchOnce(query: String, limit: Int = 10): List<VodSeriesEntity>
+
+    @Query("SELECT * FROM vod_series WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): VodSeriesEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(series: VodSeriesEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(series: List<VodSeriesEntity>): List<Long>
+
+    @Update
+    suspend fun update(series: VodSeriesEntity)
+
+    @Query("UPDATE vod_series SET isFavorite = :isFavorite WHERE id = :seriesId")
+    suspend fun setFavorite(seriesId: Long, isFavorite: Boolean)
+
+    @Query("UPDATE vod_series SET lastWatchedMs = :timestampMs WHERE id = :seriesId")
+    suspend fun markWatched(seriesId: Long, timestampMs: Long)
+
+    @Query("DELETE FROM vod_series WHERE playlistId = :playlistId")
+    suspend fun deleteByPlaylist(playlistId: Long)
+}
+
+@Dao
+interface VodEpisodeDao {
+    @Query("SELECT * FROM vod_episodes WHERE seriesId = :seriesId ORDER BY seasonNumber ASC, episodeNumber ASC")
+    fun observeBySeries(seriesId: Long): Flow<List<VodEpisodeEntity>>
+
+    @Query("SELECT * FROM vod_episodes WHERE seriesId = :seriesId ORDER BY seasonNumber ASC, episodeNumber ASC")
+    suspend fun getBySeriesOnce(seriesId: Long): List<VodEpisodeEntity>
+
+    @Query("SELECT COUNT(*) FROM vod_episodes WHERE seriesId = :seriesId")
+    suspend fun countBySeries(seriesId: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(episodes: List<VodEpisodeEntity>)
+
+    @Query(
+        "UPDATE vod_episodes SET lastWatchedMs = :timestampMs, resumePositionMs = :positionMs, durationMs = :durationMs WHERE id = :episodeId"
+    )
+    suspend fun updateProgress(episodeId: Long, timestampMs: Long, positionMs: Long, durationMs: Long)
+
+    @Query("DELETE FROM vod_episodes WHERE seriesId = :seriesId")
+    suspend fun deleteBySeries(seriesId: Long)
+
+    @Query("DELETE FROM vod_episodes WHERE playlistId = :playlistId")
+    suspend fun deleteByPlaylist(playlistId: Long)
+}
+
+@Dao
+interface VodCatalogSourceDao {
+    @Query("SELECT * FROM vod_catalog_sources ORDER BY addedAtMs DESC")
+    fun observeAll(): Flow<List<VodCatalogSourceEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(source: VodCatalogSourceEntity): Long
+
+    @Query("DELETE FROM vod_catalog_sources WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("SELECT COUNT(*) FROM vod_catalog_sources WHERE manifestUrl = :url")
+    suspend fun countByUrl(url: String): Int
 }
 
 @Dao

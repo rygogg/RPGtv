@@ -472,7 +472,7 @@ fun PlaylistManagerScreen(
                                 }
                             }
                             Text(
-                                text = "${pl.channelCount} channels • Updated ${dateFmt.format(Date(pl.lastUpdatedMs))}",
+                                text = "${pl.channelCount} live • ${pl.movieCount} movies • ${pl.seriesCount} series • ${dateFmt.format(Date(pl.lastUpdatedMs))}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

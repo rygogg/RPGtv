@@ -50,12 +50,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,8 +102,10 @@ import com.example.ui.theme.BroadcastSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.StadiumEmerald
 import com.example.ui.theme.TrophyAmber
+import com.example.ui.theme.tvFocusRing
 import com.example.ui.tvguide.ChannelLogoBadge
 import com.example.ui.tvguide.QualityPill
+import com.example.ui.vod.formatVodDurationMs
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 
@@ -114,7 +119,7 @@ fun VideoPlayerOverlay(
     liveScoreAlert: LiveScoreAlert?,
     activeMatchCentre: MatchCentreDetail?,
     isLoadingMatchCentre: Boolean,
-    onClose: (Float) -> Unit,
+    onClose: (Float, Long, Long) -> Unit,
     onChannelPrev: () -> Unit,
     onChannelNext: () -> Unit,
     onToggleFavorite: (ChannelEntity) -> Unit,
@@ -132,10 +137,12 @@ fun VideoPlayerOverlay(
 ) {
     val context = LocalContext.current
     var showControls by remember { mutableStateOf(true) }
-    var showSportsTicker by remember { mutableStateOf(settings.sportsModePopups) }
+    var showSportsTicker by remember { mutableStateOf(settings.sportsModePopups && !session.isVod) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
+    var currentPosMs by remember { mutableLongStateOf(session.resumePositionMs) }
+    var totalDurationMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember(context) {
         val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
@@ -151,20 +158,38 @@ fun VideoPlayerOverlay(
         return ((exoPlayer.currentPosition.toFloat() / dur.toFloat()) * 100f).coerceIn(0f, 100f)
     }
 
+    fun closeWithProgress() {
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        onClose(currentProgressPct(), pos, dur)
+    }
+
     BackHandler {
         if (activeMatchCentre != null) {
             onCloseMatchCentre()
         } else {
-            onClose(currentProgressPct())
+            closeWithProgress()
         }
     }
 
-    LaunchedEffect(session.streamUrl) {
+    LaunchedEffect(session.streamUrl, session.resumePositionMs) {
         playbackError = null
         isBuffering = true
         exoPlayer.setMediaItem(MediaItem.fromUri(session.streamUrl))
         exoPlayer.prepare()
+        if (session.resumePositionMs > 5_000L) {
+            exoPlayer.seekTo(session.resumePositionMs)
+        }
         exoPlayer.playWhenReady = true
+    }
+
+    // Track elapsed position & duration for VOD/Catch-up seekbar
+    LaunchedEffect(exoPlayer, session.streamUrl) {
+        while (true) {
+            currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            totalDurationMs = exoPlayer.duration.coerceAtLeast(0L)
+            delay(1000L)
+        }
     }
 
     DisposableEffect(exoPlayer) {
@@ -370,7 +395,12 @@ fun VideoPlayerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IconButton(onClick = { onClose(currentProgressPct()) }, modifier = Modifier.testTag("player_back_btn")) {
+                    IconButton(
+                        onClick = { closeWithProgress() },
+                        modifier = Modifier
+                            .tvFocusRing(CircleShape)
+                            .testTag("player_back_btn")
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back),
@@ -385,7 +415,11 @@ fun VideoPlayerOverlay(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(5.dp),
-                                color = if (session.isCatchup) MaterialTheme.colorScheme.primary else LiveCrimson
+                                color = when {
+                                    session.isVod -> MaterialTheme.colorScheme.primary
+                                    session.isCatchup -> MaterialTheme.colorScheme.primary
+                                    else -> LiveCrimson
+                                }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -396,9 +430,13 @@ fun VideoPlayerOverlay(
                                         Icon(Icons.Filled.History, contentDescription = null, tint = Color.Black, modifier = Modifier.size(11.dp))
                                     }
                                     Text(
-                                        text = if (session.isCatchup) "CATCH-UP" else "LIVE",
+                                        text = when {
+                                            session.isVod -> "VOD"
+                                            session.isCatchup -> "CATCH-UP"
+                                            else -> "LIVE"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (session.isCatchup) Color.Black else Color.White
+                                        color = if (session.isCatchup || session.isVod) Color.Black else Color.White
                                     )
                                 }
                             }
@@ -421,38 +459,44 @@ fun VideoPlayerOverlay(
                         )
                     }
 
-                    // Sports Mode Ticker Toggle
-                    IconButton(
-                        onClick = { showSportsTicker = !showSportsTicker },
-                        modifier = Modifier.testTag("player_sports_mode_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SportsScore,
-                            contentDescription = stringResource(R.string.cd_sports_mode),
-                            tint = if (showSportsTicker) StadiumEmerald else Color.White.copy(alpha = 0.7f)
-                        )
-                    }
-
-                    // Match Centre In-Player Button
-                    val targetEvent = session.associatedEvent ?: liveEvents.firstOrNull { it.phase == EventPhase.LIVE } ?: liveEvents.firstOrNull()
-                    if (targetEvent != null) {
+                    if (!session.isVod) {
                         IconButton(
-                            onClick = {
-                                if (activeMatchCentre != null) onCloseMatchCentre() else onOpenMatchCentre(targetEvent)
-                            },
-                            modifier = Modifier.testTag("player_match_centre_btn")
+                            onClick = { showSportsTicker = !showSportsTicker },
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("player_sports_mode_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Analytics,
-                                contentDescription = stringResource(R.string.cd_match_centre),
-                                tint = if (activeMatchCentre != null) MaterialTheme.colorScheme.primary else Color.White
+                                imageVector = Icons.Filled.SportsScore,
+                                contentDescription = stringResource(R.string.cd_sports_mode),
+                                tint = if (showSportsTicker) StadiumEmerald else Color.White.copy(alpha = 0.7f)
                             )
+                        }
+
+                        val targetEvent = session.associatedEvent ?: liveEvents.firstOrNull { it.phase == EventPhase.LIVE } ?: liveEvents.firstOrNull()
+                        if (targetEvent != null) {
+                            IconButton(
+                                onClick = {
+                                    if (activeMatchCentre != null) onCloseMatchCentre() else onOpenMatchCentre(targetEvent)
+                                },
+                                modifier = Modifier
+                                    .tvFocusRing(CircleShape)
+                                    .testTag("player_match_centre_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Analytics,
+                                    contentDescription = stringResource(R.string.cd_match_centre),
+                                    tint = if (activeMatchCentre != null) MaterialTheme.colorScheme.primary else Color.White
+                                )
+                            }
                         }
                     }
 
                     IconButton(
                         onClick = { onTraktScrobbleNow(session.programTitle, currentProgressPct()) },
-                        modifier = Modifier.testTag("player_trakt_scrobble_btn")
+                        modifier = Modifier
+                            .tvFocusRing(CircleShape)
+                            .testTag("player_trakt_scrobble_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.BookmarkAdded,
@@ -461,15 +505,19 @@ fun VideoPlayerOverlay(
                         )
                     }
 
-                    IconButton(
-                        onClick = { onAddToMultiview(session.channel) },
-                        modifier = Modifier.testTag("player_add_multiview_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.GridView,
-                            contentDescription = stringResource(R.string.cd_add_multiview),
-                            tint = Color.White
-                        )
+                    if (!session.isVod) {
+                        IconButton(
+                            onClick = { onAddToMultiview(session.channel) },
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape)
+                                .testTag("player_add_multiview_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GridView,
+                                contentDescription = stringResource(R.string.cd_add_multiview),
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
 
@@ -525,17 +573,67 @@ fun VideoPlayerOverlay(
                         }
                     }
 
-                    // Transport & Channel Zapping Row
+                    // Interactive Seek Bar for VOD Movies, Series Episodes & Catch-up
+                    if ((session.isVod || session.isCatchup) && totalDurationMs > 0L) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Slider(
+                                value = currentPosMs.toFloat().coerceIn(0f, totalDurationMs.toFloat()),
+                                onValueChange = { target ->
+                                    val targetLong = target.toLong()
+                                    currentPosMs = targetLong
+                                    exoPlayer.seekTo(targetLong)
+                                },
+                                valueRange = 0f..totalDurationMs.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_vod_seekbar")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = formatVodDurationMs(currentPosMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                                Text(
+                                    text = formatVodDurationMs(totalDurationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.72f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Transport & Channel/Episode Zapping Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = onChannelPrev, modifier = Modifier.testTag("player_ch_prev")) {
-                                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = Color.White)
+                            IconButton(
+                                onClick = onChannelPrev,
+                                modifier = Modifier
+                                    .tvFocusRing(CircleShape)
+                                    .testTag("player_ch_prev")
+                            ) {
+                                Icon(
+                                    Icons.Filled.SkipPrevious,
+                                    contentDescription = if (session.isVod) "Previous episode" else "Previous channel",
+                                    tint = Color.White
+                                )
                             }
-                            IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) }) {
+                            IconButton(
+                                onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                                modifier = Modifier.tvFocusRing(CircleShape)
+                            ) {
                                 Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = Color.White)
                             }
                             Surface(
@@ -544,7 +642,9 @@ fun VideoPlayerOverlay(
                             ) {
                                 IconButton(
                                     onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
-                                    modifier = Modifier.testTag("player_play_pause_btn")
+                                    modifier = Modifier
+                                        .tvFocusRing(CircleShape)
+                                        .testTag("player_play_pause_btn")
                                 ) {
                                     Icon(
                                         imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -553,11 +653,23 @@ fun VideoPlayerOverlay(
                                     )
                                 }
                             }
-                            IconButton(onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) }) {
+                            IconButton(
+                                onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
+                                modifier = Modifier.tvFocusRing(CircleShape)
+                            ) {
                                 Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
                             }
-                            IconButton(onClick = onChannelNext, modifier = Modifier.testTag("player_ch_next")) {
-                                Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
+                            IconButton(
+                                onClick = onChannelNext,
+                                modifier = Modifier
+                                    .tvFocusRing(CircleShape)
+                                    .testTag("player_ch_next")
+                            ) {
+                                Icon(
+                                    Icons.Filled.SkipNext,
+                                    contentDescription = if (session.isVod) "Next episode" else "Next channel",
+                                    tint = Color.White
+                                )
                             }
                         }
 
@@ -568,7 +680,9 @@ fun VideoPlayerOverlay(
                                     val next = modes[(modes.indexOf(settings.aspectRatioMode) + 1) % modes.size]
                                     onCycleAspectRatio(next)
                                 },
-                                modifier = Modifier.testTag("player_aspect_btn")
+                                modifier = Modifier
+                                    .tvFocusRing(CircleShape)
+                                    .testTag("player_aspect_btn")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.AspectRatio,
@@ -581,13 +695,18 @@ fun VideoPlayerOverlay(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.8f)
                             )
-                            Spacer(Modifier.width(6.dp))
-                            IconButton(onClick = { onToggleFavorite(session.channel) }) {
-                                Icon(
-                                    imageVector = if (session.channel.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                    contentDescription = stringResource(R.string.cd_favorite_toggle),
-                                    tint = if (session.channel.isFavorite) TrophyAmber else Color.White
-                                )
+                            if (!session.isVod) {
+                                Spacer(Modifier.width(6.dp))
+                                IconButton(
+                                    onClick = { onToggleFavorite(session.channel) },
+                                    modifier = Modifier.tvFocusRing(CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = if (session.channel.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                        contentDescription = stringResource(R.string.cd_favorite_toggle),
+                                        tint = if (session.channel.isFavorite) TrophyAmber else Color.White
+                                    )
+                                }
                             }
                         }
                     }

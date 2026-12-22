@@ -20,23 +20,35 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.LocalMovies
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsScore
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.LocalMovies
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsScore
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -90,20 +102,37 @@ import com.example.ui.theme.tvRemoteFocusable
 import com.example.ui.trakt.TraktHubScreen
 import com.example.ui.trakt.TraktUiState
 import com.example.ui.tvguide.TvGuideScreen
+import com.example.ui.vod.CatalogsHubScreen
+import com.example.ui.vod.DiscoverHubScreen
+import com.example.ui.vod.MoviesLibraryScreen
+import com.example.ui.vod.SeriesLibraryScreen
+import com.example.ui.vod.VodDetailOverlay
+import com.example.ui.vod.VodFilter
+
+private enum class SidebarGroup(val header: String) {
+    STREAMING("STREAMING"),
+    LIVE_TV("LIVE TV"),
+    LIBRARY("LIBRARY")
+}
 
 private enum class AppDestination(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
-    val showInCompactBar: Boolean = true
+    val group: SidebarGroup,
+    val showInCompactBar: Boolean = false
 ) {
-    TV_GUIDE("tv_guide", "TV Guide", Icons.Filled.LiveTv, Icons.Outlined.LiveTv, true),
-    SPORTS_HUB("sports_hub", "Sports", Icons.Filled.SportsScore, Icons.Outlined.SportsScore, true),
-    TRAKT("trakt", "Trakt", Icons.Filled.Movie, Icons.Outlined.Movie, true),
-    MULTIVIEW("multiview", "Multiview", Icons.Filled.GridView, Icons.Outlined.GridView, true),
-    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay, false),
-    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, true)
+    DISCOVER("discover", "Discover", Icons.Filled.Explore, Icons.Outlined.Explore, SidebarGroup.STREAMING, true),
+    MOVIES("movies", "Movies", Icons.Filled.LocalMovies, Icons.Outlined.LocalMovies, SidebarGroup.STREAMING, true),
+    SERIES("series", "Series", Icons.Filled.Tv, Icons.Outlined.Tv, SidebarGroup.STREAMING, true),
+    CATALOGS("catalogs", "Catalogs", Icons.Filled.Apps, Icons.Outlined.Apps, SidebarGroup.STREAMING, false),
+    TV_GUIDE("tv_guide", "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv, SidebarGroup.LIVE_TV, true),
+    SPORTS_HUB("sports_hub", "Sports", Icons.Filled.SportsScore, Icons.Outlined.SportsScore, SidebarGroup.LIVE_TV, false),
+    MULTIVIEW("multiview", "Multiview", Icons.Filled.GridView, Icons.Outlined.GridView, SidebarGroup.LIVE_TV, false),
+    TRAKT("trakt", "Trakt", Icons.Filled.Movie, Icons.Outlined.Movie, SidebarGroup.LIBRARY, false),
+    PLAYLISTS("playlists", "Playlists", Icons.Filled.PlaylistPlay, Icons.Outlined.PlaylistPlay, SidebarGroup.LIBRARY, false),
+    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, SidebarGroup.LIBRARY, false)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -136,10 +165,18 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val updateInstallState by viewModel.updateInstallState.collectAsStateWithLifecycle()
 
-    var currentTabName by rememberSaveable { mutableStateOf(AppDestination.TV_GUIDE.name) }
-    val currentTab = remember(currentTabName) { AppDestination.valueOf(currentTabName) }
+    // VOD & Nuvio Cinema States
+    val totalMovieCount by viewModel.vod.totalMovieCount.collectAsStateWithLifecycle()
+    val totalSeriesCount by viewModel.vod.totalSeriesCount.collectAsStateWithLifecycle()
+    val activeVodDetail by viewModel.vod.activeDetail.collectAsStateWithLifecycle()
+
+    var currentTabName by rememberSaveable { mutableStateOf(AppDestination.DISCOVER.name) }
+    val currentTab = remember(currentTabName) {
+        runCatching { AppDestination.valueOf(currentTabName) }.getOrDefault(AppDestination.DISCOVER)
+    }
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var isNavRailFocused by remember { mutableStateOf(false) }
+    var showCompactMoreSheet by remember { mutableStateOf(false) }
 
     val navRailRequesters = remember {
         AppDestination.entries.associateWith { FocusRequester() }
@@ -173,20 +210,21 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                     }
                 }
 
-                // TiviMate-style TV Back behavior: Back inside a screen jumps cleanly to the left Navigation Rail!
+                // TiviMate / Nuvio-style TV Back behavior: Back inside a screen returns focus to the sidebar!
                 BackHandler(
                     enabled = activePlayback == null &&
+                        activeVodDetail == null &&
                         sportsUiState.activeMatchCentre == null &&
                         !showSplash &&
                         (
                             (useNavigationRail && !isNavRailFocused) ||
-                                (!useNavigationRail && currentTab != AppDestination.TV_GUIDE)
+                                (!useNavigationRail && currentTab != AppDestination.DISCOVER)
                             )
                 ) {
                     if (useNavigationRail) {
                         runCatching { navRailRequesters[currentTab]?.requestFocus() }
                     } else {
-                        currentTabName = AppDestination.TV_GUIDE.name
+                        currentTabName = AppDestination.DISCOVER.name
                     }
                 }
 
@@ -197,6 +235,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             liveEventsCount = liveEventsCount,
                             multiviewCount = multiviewSlots.size,
                             upNextCount = traktUiState.upNextShows.size,
+                            totalMovieCount = totalMovieCount,
+                            totalSeriesCount = totalSeriesCount,
                             requesters = navRailRequesters,
                             onRailFocusChanged = { isNavRailFocused = it },
                             onSelectTab = { currentTabName = it.name }
@@ -266,6 +306,21 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                         modifier = Modifier.testTag("nav_item_${dest.route}")
                                     )
                                 }
+                                val isMoreActive = !currentTab.showInCompactBar
+                                NavigationBarItem(
+                                    selected = isMoreActive,
+                                    onClick = { showCompactMoreSheet = true },
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Menu,
+                                            contentDescription = "More sections",
+                                            tint = if (isMoreActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    },
+                                    label = { Text("More", maxLines = 1) },
+                                    modifier = Modifier.testTag("nav_item_more")
+                                )
                             }
                         }
                     ) { innerPadding ->
@@ -301,6 +356,68 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 }
             }
 
+            // Compact Phone "More" Drawer Sheet for Catalogs, Sports, Multiview, Trakt, Playlists & Settings
+            if (showCompactMoreSheet) {
+                ModalBottomSheet(
+                    onDismissRequest = { showCompactMoreSheet = false },
+                    containerColor = BroadcastNavy
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "MORE IN RPGTV",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        AppDestination.entries.filter { !it.showInCompactBar }.forEach { dest ->
+                            val selected = currentTab == dest
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else BroadcastSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .tvRemoteFocusable(
+                                        shape = RoundedCornerShape(12.dp),
+                                        selected = selected,
+                                        onClick = {
+                                            currentTabName = dest.name
+                                            showCompactMoreSheet = false
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    DestinationIconWithBadge(
+                                        dest = dest,
+                                        selected = selected,
+                                        liveEventsCount = liveEventsCount,
+                                        multiviewCount = multiviewSlots.size,
+                                        upNextCount = traktUiState.upNextShows.size
+                                    )
+                                    Text(
+                                        text = dest.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+            }
+
             if (activePlayback == null && sportsUiState.activeMatchCentre != null) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
@@ -328,6 +445,24 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 }
             }
 
+            // Full-screen Nuvio-style Movie / Series / Catalog Detail Overlay
+            if (activePlayback == null && activeVodDetail != null) {
+                activeVodDetail?.let { detail ->
+                    VodDetailOverlay(
+                        detail = detail,
+                        onClose = viewModel.vod::closeDetail,
+                        onPlayMovie = { movie, startOver -> viewModel.playVodMovie(movie, startOver) },
+                        onToggleMovieFavorite = viewModel.vod::toggleMovieFavorite,
+                        onSelectSeason = viewModel.vod::selectSeriesSeason,
+                        onPlayEpisode = { series, ep, startOver -> viewModel.playVodEpisode(series, ep, startOver) },
+                        onToggleSeriesFavorite = viewModel.vod::toggleSeriesFavorite,
+                        onRefreshSeriesEpisodes = { series -> viewModel.vod.openSeriesDetail(series, forceRefresh = true) },
+                        onOpenMatchedMovie = { movie -> viewModel.vod.openMovieDetail(movie) },
+                        onOpenMatchedSeries = { series -> viewModel.vod.openSeriesDetail(series) }
+                    )
+                }
+            }
+
             activePlayback?.let { session ->
                 VideoPlayerOverlay(
                     session = session,
@@ -337,7 +472,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                     liveScoreAlert = liveScoreAlert,
                     activeMatchCentre = sportsUiState.activeMatchCentre,
                     isLoadingMatchCentre = sportsUiState.isLoadingMatchCentre,
-                    onClose = { pct -> viewModel.closePlayer(pct) },
+                    onClose = { pct, posMs, durMs -> viewModel.closePlayer(pct, posMs, durMs) },
                     onChannelPrev = { viewModel.tuneAdjacentChannel(-1) },
                     onChannelNext = { viewModel.tuneAdjacentChannel(1) },
                     onToggleFavorite = { viewModel.toggleChannelFavorite(it) },
@@ -384,10 +519,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
 }
 
 /**
- * TV-native left Navigation Rail built specifically for smooth, lag-free D-pad remote control:
- * - Unmistakable bright cyan focus ring + active pill highlight
- * - Instant Up/Down movement across sections and Right into active content
- * - Back button from anywhere inside a tab returns focus smoothly here
+ * Nuvio-inspired TV-native left Sidebar organized into Streaming, Live TV, and Library sections
+ * with smooth D-pad scrolling, unmistakable focus rings, and instant BACK-to-sidebar navigation.
  */
 @Composable
 private fun TvSideNavigationRail(
@@ -395,89 +528,127 @@ private fun TvSideNavigationRail(
     liveEventsCount: Int,
     multiviewCount: Int,
     upNextCount: Int,
+    totalMovieCount: Int,
+    totalSeriesCount: Int,
     requesters: Map<AppDestination, FocusRequester>,
     onRailFocusChanged: (Boolean) -> Unit,
     onSelectTab: (AppDestination) -> Unit
 ) {
     Column(
         modifier = Modifier
-            .width(124.dp)
+            .width(164.dp)
             .fillMaxHeight()
             .background(BroadcastNavy)
             .border(width = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
             .statusBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 14.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 12.dp)
             .onFocusChanged { onRailFocusChanged(it.hasFocus) }
             .focusGroup()
             .testTag("main_nav_rail"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalAlignment = Alignment.Start
     ) {
         Text(
             text = "RPGtv",
             style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Black,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(bottom = 8.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
 
-        AppDestination.entries.forEach { dest ->
-            val selected = currentTab == dest
-            val requester = requesters[dest] ?: remember { FocusRequester() }
+        SidebarGroup.entries.forEachIndexed { groupIdx, group ->
+            if (groupIdx > 0) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+            Text(
+                text = group.header,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
 
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .focusRequester(requester)
-                    .tvRemoteFocusable(
-                        shape = RoundedCornerShape(12.dp),
-                        selected = selected,
-                        onClick = { onSelectTab(dest) }
-                    )
-                    .testTag("nav_item_${dest.route}")
-            ) {
-                Row(
+            AppDestination.entries.filter { it.group == group }.forEach { dest ->
+                val selected = currentTab == dest
+                val requester = requesters[dest] ?: remember { FocusRequester() }
+                val trailingCount = when (dest) {
+                    AppDestination.MOVIES -> if (totalMovieCount > 0) formatCompactCount(totalMovieCount) else null
+                    AppDestination.SERIES -> if (totalSeriesCount > 0) formatCompactCount(totalSeriesCount) else null
+                    else -> null
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .focusRequester(requester)
+                        .tvRemoteFocusable(
+                            shape = RoundedCornerShape(11.dp),
+                            selected = selected,
+                            onClick = { onSelectTab(dest) }
+                        )
+                        .testTag("nav_item_${dest.route}")
                 ) {
-                    DestinationIconWithBadge(
-                        dest = dest,
-                        selected = selected,
-                        liveEventsCount = liveEventsCount,
-                        multiviewCount = multiviewCount,
-                        upNextCount = upNextCount
-                    )
-                    Text(
-                        text = dest.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DestinationIconWithBadge(
+                            dest = dest,
+                            selected = selected,
+                            liveEventsCount = liveEventsCount,
+                            multiviewCount = multiviewCount,
+                            upNextCount = upNextCount
+                        )
+                        Text(
+                            text = dest.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (trailingCount != null) {
+                            Text(
+                                text = trailingCount,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = BroadcastSurface
+            color = BroadcastSurface,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "BACK = Menu",
+                text = "BACK = Sidebar",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
             )
         }
     }
+}
+
+private fun formatCompactCount(n: Int): String = when {
+    n >= 1000 -> "${n / 1000}k"
+    else -> n.toString()
 }
 
 @Composable
@@ -493,20 +664,20 @@ private fun DestinationIconWithBadge(
     when {
         dest == AppDestination.SPORTS_HUB && liveEventsCount > 0 -> {
             BadgedBox(badge = { Badge { Text(liveEventsCount.toString()) } }) {
-                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(20.dp))
             }
         }
         dest == AppDestination.TRAKT && upNextCount > 0 -> {
             BadgedBox(badge = { Badge { Text(upNextCount.toString()) } }) {
-                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(20.dp))
             }
         }
         dest == AppDestination.MULTIVIEW && multiviewCount > 0 -> {
             BadgedBox(badge = { Badge { Text(multiviewCount.toString()) } }) {
-                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(20.dp))
             }
         }
-        else -> Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
+        else -> Icon(icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -540,6 +711,143 @@ private fun MainTabContent(
     modifier: Modifier = Modifier
 ) {
     when (currentTab) {
+        AppDestination.DISCOVER -> {
+            val totalMovies by viewModel.vod.totalMovieCount.collectAsStateWithLifecycle()
+            val totalSeries by viewModel.vod.totalSeriesCount.collectAsStateWithLifecycle()
+            val serviceCounts by viewModel.vod.serviceCounts.collectAsStateWithLifecycle()
+            val continueMovies by viewModel.vod.continueWatchingMovies.collectAsStateWithLifecycle()
+            val continueSeries by viewModel.vod.continueWatchingSeries.collectAsStateWithLifecycle()
+            val recentMovies by viewModel.vod.recentMovies.collectAsStateWithLifecycle()
+            val topRatedMovies by viewModel.vod.topRatedMovies.collectAsStateWithLifecycle()
+            val recentSeries by viewModel.vod.recentSeries.collectAsStateWithLifecycle()
+            val movieCategories by viewModel.vod.movieCategories.collectAsStateWithLifecycle()
+            val catalogsState by viewModel.vod.catalogsState.collectAsStateWithLifecycle()
+
+            DiscoverHubScreen(
+                playlists = playlists,
+                totalMovies = totalMovies,
+                totalSeries = totalSeries,
+                isPlaylistBusy = isPlaylistBusy,
+                serviceCounts = serviceCounts,
+                continueMovies = continueMovies,
+                continueSeries = continueSeries,
+                recentMovies = recentMovies,
+                topRatedMovies = topRatedMovies,
+                recentSeries = recentSeries,
+                movieCategories = movieCategories,
+                externalShelves = catalogsState.externalShelves,
+                onOpenMovie = viewModel.vod::openMovieDetail,
+                onPlayMovie = { movie -> viewModel.playVodMovie(movie) },
+                onOpenSeries = viewModel.vod::openSeriesDetail,
+                onOpenExternalItem = viewModel.vod::openExternalCatalogItem,
+                onSelectStreamingService = { serviceId ->
+                    viewModel.vod.selectStreamingService(serviceId)
+                    onNavigateToTab(AppDestination.CATALOGS)
+                },
+                onBrowseMovieCategory = { categoryName ->
+                    viewModel.vod.selectMovieFilter(VodFilter.Category(categoryName))
+                    onNavigateToTab(AppDestination.MOVIES)
+                },
+                onOpenMoviesTab = { onNavigateToTab(AppDestination.MOVIES) },
+                onOpenSeriesTab = { onNavigateToTab(AppDestination.SERIES) },
+                onOpenCatalogsTab = { onNavigateToTab(AppDestination.CATALOGS) },
+                onSyncAllPlaylists = viewModel::refreshAllPlaylistsForVod,
+                onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                modifier = modifier
+            )
+        }
+
+        AppDestination.MOVIES -> {
+            val movies by viewModel.vod.filteredMovies.collectAsStateWithLifecycle()
+            val totalMovies by viewModel.vod.totalMovieCount.collectAsStateWithLifecycle()
+            val categories by viewModel.vod.movieCategories.collectAsStateWithLifecycle()
+            val filter by viewModel.vod.movieFilter.collectAsStateWithLifecycle()
+            val sort by viewModel.vod.movieSort.collectAsStateWithLifecycle()
+            val search by viewModel.vod.movieSearch.collectAsStateWithLifecycle()
+
+            MoviesLibraryScreen(
+                movies = movies,
+                totalMovieCount = totalMovies,
+                categories = categories,
+                playlists = playlists,
+                selectedFilter = filter,
+                selectedSort = sort,
+                searchQuery = search,
+                isPlaylistBusy = isPlaylistBusy,
+                onSelectFilter = viewModel.vod::selectMovieFilter,
+                onSelectSort = viewModel.vod::selectMovieSort,
+                onSearchChange = viewModel.vod::updateMovieSearch,
+                onOpenMovie = viewModel.vod::openMovieDetail,
+                onSyncAllPlaylists = viewModel::refreshAllPlaylistsForVod,
+                onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                modifier = modifier
+            )
+        }
+
+        AppDestination.SERIES -> {
+            val seriesList by viewModel.vod.filteredSeries.collectAsStateWithLifecycle()
+            val totalSeries by viewModel.vod.totalSeriesCount.collectAsStateWithLifecycle()
+            val categories by viewModel.vod.seriesCategories.collectAsStateWithLifecycle()
+            val filter by viewModel.vod.seriesFilter.collectAsStateWithLifecycle()
+            val sort by viewModel.vod.seriesSort.collectAsStateWithLifecycle()
+            val search by viewModel.vod.seriesSearch.collectAsStateWithLifecycle()
+
+            SeriesLibraryScreen(
+                seriesList = seriesList,
+                totalSeriesCount = totalSeries,
+                categories = categories,
+                playlists = playlists,
+                selectedFilter = filter,
+                selectedSort = sort,
+                searchQuery = search,
+                isPlaylistBusy = isPlaylistBusy,
+                onSelectFilter = viewModel.vod::selectSeriesFilter,
+                onSelectSort = viewModel.vod::selectSeriesSort,
+                onSearchChange = viewModel.vod::updateSeriesSearch,
+                onOpenSeries = viewModel.vod::openSeriesDetail,
+                onSyncAllPlaylists = viewModel::refreshAllPlaylistsForVod,
+                onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                modifier = modifier
+            )
+        }
+
+        AppDestination.CATALOGS -> {
+            val catalogsState by viewModel.vod.catalogsState.collectAsStateWithLifecycle()
+            val serviceCounts by viewModel.vod.serviceCounts.collectAsStateWithLifecycle()
+            val selectedServiceMovies by viewModel.vod.selectedServiceMovies.collectAsStateWithLifecycle()
+            val selectedServiceSeries by viewModel.vod.selectedServiceSeries.collectAsStateWithLifecycle()
+            val movieCategories by viewModel.vod.movieCategories.collectAsStateWithLifecycle()
+            val seriesCategories by viewModel.vod.seriesCategories.collectAsStateWithLifecycle()
+            val catalogSources by viewModel.vod.catalogSources.collectAsStateWithLifecycle()
+
+            CatalogsHubScreen(
+                catalogsState = catalogsState,
+                serviceCounts = serviceCounts,
+                selectedServiceMovies = selectedServiceMovies,
+                selectedServiceSeries = selectedServiceSeries,
+                movieCategories = movieCategories,
+                seriesCategories = seriesCategories,
+                catalogSources = catalogSources,
+                onSelectService = viewModel.vod::selectStreamingService,
+                onOpenMovie = viewModel.vod::openMovieDetail,
+                onOpenSeries = viewModel.vod::openSeriesDetail,
+                onOpenExternalItem = viewModel.vod::openExternalCatalogItem,
+                onBrowseMovieCategory = { cat ->
+                    viewModel.vod.selectMovieFilter(VodFilter.Category(cat))
+                    onNavigateToTab(AppDestination.MOVIES)
+                },
+                onBrowseSeriesCategory = { cat ->
+                    viewModel.vod.selectSeriesFilter(VodFilter.Category(cat))
+                    onNavigateToTab(AppDestination.SERIES)
+                },
+                onAddCinemetaPreset = viewModel.vod::addCinemetaCatalogPreset,
+                onAddCatalogSource = viewModel.vod::addCatalogSource,
+                onRemoveCatalogSource = viewModel.vod::removeCatalogSource,
+                onRefreshExternalCatalogs = { viewModel.vod.refreshExternalCatalogs() },
+                modifier = modifier
+            )
+        }
+
         AppDestination.TV_GUIDE -> {
             TvGuideScreen(
                 channels = filteredChannels,
@@ -610,9 +918,8 @@ private fun MainTabContent(
                 onToggleWatchlist = viewModel.trakt::toggleWatchlist,
                 onRemoveHistory = viewModel.trakt::removeFromHistory,
                 onFindInChannels = { title ->
-                    viewModel.selectGroupFilter(ChannelGroupFilter(ChannelGroupFilterType.ALL, "All Channels"))
-                    viewModel.updateTvSearchQuery(title)
-                    onNavigateToTab(AppDestination.TV_GUIDE)
+                    viewModel.vod.updateMovieSearch(title)
+                    onNavigateToTab(AppDestination.MOVIES)
                 },
                 modifier = modifier
             )
