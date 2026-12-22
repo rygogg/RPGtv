@@ -343,11 +343,13 @@ private fun SportsChannelNetworkCard(
 }
 
 private val standingsLeaguesOrder = listOf(
+    "cfb", "ncaam", "ncaaw", "ncaa_soccer_m", "ncaa_soccer_w",
+    "college_baseball", "college_softball", "ncaa_volleyball_w", "ncaa_volleyball_m",
     "nba", "nfl", "mlb", "nhl", "epl", "ucl", "laliga", "bundesliga", "seriea", "mls", "ligamx", "wnba"
 )
 
 /**
- * Dedicated IPTV Deck "Standings" Tab: real live league tables from ESPN.
+ * Dedicated IPTV Deck "Standings" Tab: real live league & college conference tables from ESPN.
  */
 @Composable
 fun SportsStandingsTabContent(
@@ -360,6 +362,11 @@ fun SportsStandingsTabContent(
 ) {
     val leagues = remember {
         standingsLeaguesOrder.mapNotNull { SportsCatalog.findById(it) }
+    }
+    var selectedConferenceFilter by remember(selectedLeagueId) { mutableStateOf<String?>(null) }
+    val visibleGroups = remember(standings, selectedConferenceFilter) {
+        val all = standings?.groups.orEmpty()
+        if (selectedConferenceFilter == null) all else all.filter { it.groupName == selectedConferenceFilter }
     }
 
     LazyColumn(
@@ -400,6 +407,61 @@ fun SportsStandingsTabContent(
             }
         }
 
+        // Conference quick-filter strip when a league (like College Football or Basketball) has many conferences
+        if (standings != null && standings.groups.size > 4) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item(key = "conf_all") {
+                        val active = selectedConferenceFilter == null
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else BroadcastSurface,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .tvRemoteFocusable(
+                                    shape = RoundedCornerShape(10.dp),
+                                    selected = active,
+                                    onClick = { selectedConferenceFilter = null }
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "All Conferences (${standings.groups.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    items(standings.groups, key = { "filter_${it.groupName}" }) { grp ->
+                        val active = selectedConferenceFilter == grp.groupName
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else BroadcastSurface,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .tvRemoteFocusable(
+                                    shape = RoundedCornerShape(10.dp),
+                                    selected = active,
+                                    onClick = {
+                                        selectedConferenceFilter = if (active) null else grp.groupName
+                                    }
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = grp.groupName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (isLoading && standings == null) {
             item {
                 Box(
@@ -421,15 +483,15 @@ fun SportsStandingsTabContent(
                     }
                 }
             }
-        } else if (standings == null || standings.groups.isEmpty()) {
+        } else if (standings == null || visibleGroups.isEmpty()) {
             item {
                 SportsEmptyCard(
                     title = "Standings unavailable right now",
-                    subtitle = "This league may be between seasons. Select another league tab above."
+                    subtitle = "This league may be between seasons. Select another league tab above or browse College Conferences."
                 )
             }
         } else {
-            items(standings.groups, key = { "${standings.leagueId}_${it.groupName}" }) { group ->
+            items(visibleGroups, key = { "${standings.leagueId}_${it.groupName}" }) { group ->
                 StandingGroupTableCard(
                     leagueId = standings.leagueId,
                     group = group,
@@ -602,13 +664,14 @@ fun SportsFollowingTabContent(
     onOpenMatchCentre: (SportEvent) -> Unit,
     onToggleFollowLeague: (LeagueDefinition) -> Unit,
     onToggleFollowTeam: (leagueId: String, teamId: String, name: String, shortName: String, logoUrl: String) -> Unit,
+    onOpenFollowedConference: (FollowedSportsItemEntity) -> Unit,
     onDeleteRecording: (Long) -> Unit
 ) {
     val followedIds = remember(followedItems) { followedItems.map { it.id }.toSet() }
     val eventRows = remember(followedEvents, gridColumns) { followedEvents.chunked(gridColumns.coerceAtLeast(1)) }
     val featuredLeagues = remember {
         SportsCatalog.leagues.filter {
-            it.isFeaturedDefault || it.id in setOf("f1", "ufc", "laliga", "bundesliga", "seriea", "wnba", "usmnt_intl", "uswnt_intl")
+            it.isFeaturedDefault || it.isCollege || it.id in setOf("f1", "ufc", "laliga", "bundesliga", "seriea", "wnba", "usmnt_intl", "uswnt_intl")
         }
     }
 
@@ -619,18 +682,18 @@ fun SportsFollowingTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Your Followed Teams & Leagues
+        // Your Followed Teams, Conferences & Leagues
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "YOUR FOLLOWED TEAMS & LEAGUES (${followedItems.size})",
+                    text = "YOUR FOLLOWED TEAMS, CONFERENCES & LEAGUES (${followedItems.size})",
                     style = MaterialTheme.typography.labelMedium,
                     color = TrophyAmber
                 )
                 if (followedItems.isEmpty()) {
                     SportsEmptyCard(
-                        title = "Follow your favorite teams & leagues",
-                        subtitle = "Pick leagues below or star any team inside Match Centre or Standings to pin their games at the top."
+                        title = "Follow your favorite teams, conferences & leagues",
+                        subtitle = "Star any college conference or team in the College tab, Standings, or Match Centre to pin them here."
                     )
                 } else {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -644,11 +707,13 @@ fun SportsFollowingTabContent(
                                     .tvRemoteFocusable(
                                         shape = RoundedCornerShape(12.dp),
                                         onClick = {
-                                            if (item.itemType == "LEAGUE") {
-                                                SportsCatalog.findById(item.leagueSlug)?.let(onToggleFollowLeague)
-                                            } else {
-                                                val teamId = item.id.substringAfterLast(':')
-                                                onToggleFollowTeam(item.leagueSlug, teamId, item.name, item.shortName, item.logoUrl)
+                                            when (item.itemType) {
+                                                "LEAGUE" -> SportsCatalog.findById(item.leagueSlug)?.let(onToggleFollowLeague)
+                                                "CONFERENCE" -> onOpenFollowedConference(item)
+                                                else -> {
+                                                    val teamId = item.id.substringAfterLast(':')
+                                                    onToggleFollowTeam(item.leagueSlug, teamId, item.name, item.shortName, item.logoUrl)
+                                                }
                                             }
                                         }
                                     )

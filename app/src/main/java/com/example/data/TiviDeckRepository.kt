@@ -19,11 +19,16 @@ import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterStreamsCatalog
 import com.example.data.parser.XmltvParser
 import com.example.data.parser.XtreamClient
+import com.example.data.sports.CollegeConference
+import com.example.data.sports.CollegeSportDirectory
+import com.example.data.sports.CollegeTeamInfo
+import com.example.data.sports.EspnCollegeService
 import com.example.data.sports.EspnSportsService
 import com.example.data.sports.LeagueDefinition
 import com.example.data.sports.LeagueStandings
 import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportEvent
+import com.example.data.sports.TeamScheduleDetail
 import com.example.data.vod.ExternalCatalogShelf
 import com.example.data.vod.StremioCatalogClient
 import kotlinx.coroutines.Dispatchers
@@ -927,6 +932,31 @@ class TiviDeckRepository(
         league: LeagueDefinition,
         forceRefresh: Boolean = false
     ): LeagueStandings? = sportsService.fetchStandings(league, forceRefresh)
+
+    private val collegeSportsService by lazy { EspnCollegeService(httpClient, sportsService) }
+
+    suspend fun fetchCollegeDirectory(
+        league: LeagueDefinition,
+        forceRefresh: Boolean = false
+    ): CollegeSportDirectory = collegeSportsService.fetchCollegeDirectory(league, forceRefresh)
+
+    suspend fun fetchCollegeConferenceTeams(
+        league: LeagueDefinition,
+        conference: CollegeConference,
+        forceRefresh: Boolean = false
+    ): List<CollegeTeamInfo> = collegeSportsService.fetchConferenceTeams(league, conference, forceRefresh)
+
+    suspend fun fetchCollegeConferenceGames(
+        league: LeagueDefinition,
+        conferenceId: String,
+        dateKeyYyyyMmDd: String
+    ): List<SportEvent> = collegeSportsService.fetchConferenceScoreboard(league, conferenceId, dateKeyYyyyMmDd)
+
+    suspend fun fetchCollegeTeamSchedule(
+        league: LeagueDefinition,
+        team: CollegeTeamInfo,
+        forceRefresh: Boolean = false
+    ): TeamScheduleDetail = collegeSportsService.fetchTeamSchedule(league, team, forceRefresh)
 
     suspend fun searchChannelsOnce(query: String, limit: Int = 40): List<ChannelEntity> =
         withContext(Dispatchers.IO) { channelDao.searchChannelsOnce(query.trim(), limit) }

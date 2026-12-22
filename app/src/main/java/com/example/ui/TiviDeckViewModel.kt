@@ -21,6 +21,9 @@ import com.example.data.local.VodMovieEntity
 import com.example.data.local.VodSeriesEntity
 import com.example.data.parser.M3uParser
 import com.example.data.sports.ChannelMatcher
+import com.example.data.sports.CollegeConference
+import com.example.data.sports.CollegeSportDirectory
+import com.example.data.sports.CollegeTeamInfo
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LeagueDefinition
 import com.example.data.sports.LeagueStandings
@@ -30,6 +33,7 @@ import com.example.data.sports.SportCategory
 import com.example.data.sports.SportEvent
 import com.example.data.sports.SportsCatalog
 import com.example.data.sports.SportsHubTab
+import com.example.data.sports.TeamScheduleDetail
 import com.example.data.trakt.TraktApiClient
 import com.example.data.trakt.TraktTokenStore
 import com.example.data.updater.ApkUpdateInstaller
@@ -119,6 +123,16 @@ data class SportsUiState(
     val selectedStandingsLeagueId: String = "nba",
     val activeStandings: LeagueStandings? = null,
     val isLoadingStandings: Boolean = false,
+    val selectedCollegeLeagueId: String = "cfb",
+    val collegeDirectory: CollegeSportDirectory? = null,
+    val isLoadingCollegeDirectory: Boolean = false,
+    val selectedCollegeConference: CollegeConference? = null,
+    val collegeConferenceTeams: List<CollegeTeamInfo> = emptyList(),
+    val isLoadingCollegeTeams: Boolean = false,
+    val collegeConferenceEvents: List<SportEvent> = emptyList(),
+    val isLoadingCollegeConfEvents: Boolean = false,
+    val activeTeamSchedule: TeamScheduleDetail? = null,
+    val isLoadingTeamSchedule: Boolean = false,
     val manualChannelSearchResults: List<ChannelEntity> = emptyList(),
     val isSearchingManualChannels: Boolean = false
 )
@@ -353,6 +367,9 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     private var sportsFetchJob: Job? = null
     private var standingsFetchJob: Job? = null
+    private var collegeDirJob: Job? = null
+    private var collegeConfJob: Job? = null
+    private var teamScheduleJob: Job? = null
     private var manualChannelSearchJob: Job? = null
     private var livePollJob: Job? = null
     private var backgroundEpgJob: Job? = null
@@ -616,6 +633,8 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         _sportsUiState.update { it.copy(activeTab = tab) }
         if (tab == SportsHubTab.STANDINGS && _sportsUiState.value.activeStandings == null) {
             loadStandingsForLeague(_sportsUiState.value.selectedStandingsLeagueId, forceRefresh = false)
+        } else if (tab == SportsHubTab.COLLEGE && _sportsUiState.value.collegeDirectory == null) {
+            loadCollegeDirectory(_sportsUiState.value.selectedCollegeLeagueId, forceRefresh = false)
         }
     }
 
@@ -632,6 +651,211 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     fun selectStandingsLeague(leagueId: String) {
         _sportsUiState.update { it.copy(selectedStandingsLeagueId = leagueId) }
         loadStandingsForLeague(leagueId, forceRefresh = false)
+    }
+
+    fun openCollegeConferences(leagueId: String) {
+        _sportsUiState.update {
+            it.copy(
+                activeTab = SportsHubTab.COLLEGE,
+                selectedCollegeLeagueId = leagueId,
+                selectedCollegeConference = null,
+                collegeConferenceTeams = emptyList(),
+                collegeConferenceEvents = emptyList(),
+                activeTeamSchedule = null
+            )
+        }
+        loadCollegeDirectory(leagueId, forceRefresh = false)
+    }
+
+    fun selectCollegeLeague(leagueId: String) {
+        _sportsUiState.update {
+            it.copy(
+                selectedCollegeLeagueId = leagueId,
+                selectedCollegeConference = null,
+                collegeConferenceTeams = emptyList(),
+                collegeConferenceEvents = emptyList(),
+                activeTeamSchedule = null
+            )
+        }
+        loadCollegeDirectory(leagueId, forceRefresh = false)
+    }
+
+    private fun loadCollegeDirectory(leagueId: String, forceRefresh: Boolean) {
+        collegeDirJob?.cancel()
+        val league = SportsCatalog.findById(leagueId) ?: return
+        collegeDirJob = viewModelScope.launch {
+            _sportsUiState.update { it.copy(isLoadingCollegeDirectory = true) }
+            val dir = runCatching { repository.fetchCollegeDirectory(league, forceRefresh) }.getOrNull()
+            _sportsUiState.update {
+                it.copy(
+                    isLoadingCollegeDirectory = false,
+                    collegeDirectory = dir ?: CollegeSportDirectory(league.id, league.name, emptyList())
+                )
+            }
+        }
+    }
+
+    fun openCollegeConference(conference: CollegeConference) {
+        collegeConfJob?.cancel()
+        val league = SportsCatalog.findById(conference.leagueId) ?: return
+        _sportsUiState.update {
+            it.copy(
+                selectedCollegeConference = conference,
+                collegeConferenceTeams = conference.teams,
+                isLoadingCollegeTeams = conference.teams.isEmpty(),
+                collegeConferenceEvents = emptyList(),
+                isLoadingCollegeConfEvents = true,
+                activeTeamSchedule = null
+            )
+        }
+        val dateKey = daySlots.find { it.dayOffset == _sportsUiState.value.selectedDayOffset }?.dateKey
+            ?: daySlots.first { it.dayOffset == 0 }.dateKey
+        collegeConfJob = viewModelScope.launch {
+            val teams = if (conference.teams.isEmpty()) {
+                runCatching { repository.fetchCollegeConferenceTeams(league, conference, forceRefresh = false) }
+                    .getOrDefault(emptyList())
+            } else {
+                conference.teams
+            }
+            _sportsUiState.update { state ->
+                val updatedConf = state.selectedCollegeConference?.copy(teams = teams)
+                state.copy(
+                    selectedCollegeConference = updatedConf,
+                    collegeConferenceTeams = teams,
+                    isLoadingCollegeTeams = false
+                )
+            }
+
+            val rawConfGames = runCatching {
+                repository.fetchCollegeConferenceGames(league, conference.id, dateKey)
+            }.getOrDefault(emptyList())
+            val enrichedGames = enrichSportsEventsWithChannels(rawConfGames)
+            _sportsUiState.update {
+                it.copy(
+                    collegeConferenceEvents = enrichedGames,
+                    isLoadingCollegeConfEvents = false
+                )
+            }
+        }
+    }
+
+    fun closeCollegeConference() {
+        collegeConfJob?.cancel()
+        teamScheduleJob?.cancel()
+        _sportsUiState.update {
+            it.copy(
+                selectedCollegeConference = null,
+                collegeConferenceTeams = emptyList(),
+                collegeConferenceEvents = emptyList(),
+                isLoadingCollegeTeams = false,
+                isLoadingCollegeConfEvents = false,
+                activeTeamSchedule = null,
+                isLoadingTeamSchedule = false
+            )
+        }
+    }
+
+    fun openCollegeTeamSchedule(team: CollegeTeamInfo) {
+        teamScheduleJob?.cancel()
+        val league = SportsCatalog.findById(team.leagueId) ?: return
+        _sportsUiState.update {
+            it.copy(
+                isLoadingTeamSchedule = true,
+                activeTeamSchedule = TeamScheduleDetail(
+                    team = team,
+                    league = league,
+                    seasonRecord = team.overallRecord
+                )
+            )
+        }
+        teamScheduleJob = viewModelScope.launch {
+            val detail = runCatching {
+                repository.fetchCollegeTeamSchedule(league, team, forceRefresh = false)
+            }.getOrNull()
+            val enrichedEvents = detail?.events?.let { enrichSportsEventsWithChannels(it) }.orEmpty()
+            _sportsUiState.update {
+                it.copy(
+                    isLoadingTeamSchedule = false,
+                    activeTeamSchedule = (detail ?: TeamScheduleDetail(team, league, team.overallRecord))
+                        .copy(events = enrichedEvents)
+                )
+            }
+        }
+    }
+
+    fun closeCollegeTeamSchedule() {
+        teamScheduleJob?.cancel()
+        _sportsUiState.update {
+            it.copy(
+                activeTeamSchedule = null,
+                isLoadingTeamSchedule = false
+            )
+        }
+    }
+
+    fun toggleFollowConference(leagueId: String, conference: CollegeConference) {
+        val followId = "conf:$leagueId:${conference.id}"
+        val currentlyFollowed = followedSports.value.any { it.id == followId }
+        val leagueShort = SportsCatalog.findById(leagueId)?.shortName ?: leagueId.uppercase(Locale.US)
+        viewModelScope.launch {
+            repository.toggleFollowItem(
+                FollowedSportsItemEntity(
+                    id = followId,
+                    itemType = "CONFERENCE",
+                    leagueSlug = leagueId,
+                    name = conference.name,
+                    shortName = "${conference.shortName} • $leagueShort",
+                    logoUrl = conference.logoUrl
+                ),
+                currentlyFollowed
+            )
+            _statusMessage.value = if (currentlyFollowed) {
+                "Unfollowed ${conference.shortName} ($leagueShort)"
+            } else {
+                "Following ${conference.name} ($leagueShort)"
+            }
+        }
+    }
+
+    fun openFollowedConference(item: FollowedSportsItemEntity) {
+        val league = SportsCatalog.findById(item.leagueSlug) ?: return
+        val confId = item.id.substringAfterLast(':')
+        _sportsUiState.update {
+            it.copy(
+                activeTab = SportsHubTab.COLLEGE,
+                selectedCollegeLeagueId = league.id,
+                activeTeamSchedule = null
+            )
+        }
+        collegeDirJob?.cancel()
+        collegeDirJob = viewModelScope.launch {
+            _sportsUiState.update { it.copy(isLoadingCollegeDirectory = true) }
+            val dir = runCatching { repository.fetchCollegeDirectory(league, forceRefresh = false) }.getOrNull()
+            _sportsUiState.update {
+                it.copy(
+                    isLoadingCollegeDirectory = false,
+                    collegeDirectory = dir ?: CollegeSportDirectory(league.id, league.name, emptyList())
+                )
+            }
+            dir?.conferences?.firstOrNull { it.id == confId }?.let { matched ->
+                openCollegeConference(matched)
+            }
+        }
+    }
+
+    private fun enrichSportsEventsWithChannels(rawEvents: List<SportEvent>): List<SportEvent> {
+        if (rawEvents.isEmpty()) return emptyList()
+        val channels = sportsChannels.value
+        val epg = epgPrograms.value
+        val followedIds = followedSports.value.map { it.id }.toHashSet()
+        val matchIndex = if (channels.isNotEmpty()) ChannelMatcher.buildIndex(channels, epg) else null
+        return rawEvents.map { ev ->
+            val isFollowed = followedIds.contains("team:${ev.leagueId}:${ev.away.id}") ||
+                followedIds.contains("team:${ev.leagueId}:${ev.home.id}") ||
+                followedIds.contains("league:${ev.leagueId}")
+            val matches = if (matchIndex != null) ChannelMatcher.matchEventWithIndex(ev, matchIndex) else emptyList()
+            ev.copy(matchedStreams = matches, isFollowed = isFollowed)
+        }
     }
 
     private fun loadStandingsForLeague(leagueId: String, forceRefresh: Boolean) {
@@ -711,8 +935,12 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshSports() {
         loadSportsForCurrentSelection(forceRefresh = true)
-        if (_sportsUiState.value.activeTab == SportsHubTab.STANDINGS) {
-            loadStandingsForLeague(_sportsUiState.value.selectedStandingsLeagueId, forceRefresh = true)
+        val state = _sportsUiState.value
+        if (state.activeTab == SportsHubTab.STANDINGS) {
+            loadStandingsForLeague(state.selectedStandingsLeagueId, forceRefresh = true)
+        } else if (state.activeTab == SportsHubTab.COLLEGE) {
+            loadCollegeDirectory(state.selectedCollegeLeagueId, forceRefresh = true)
+            state.selectedCollegeConference?.let { openCollegeConference(it) }
         }
     }
 

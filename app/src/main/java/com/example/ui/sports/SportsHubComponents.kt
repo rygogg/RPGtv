@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
@@ -546,6 +547,7 @@ fun LeagueSectionHeader(
     isFollowed: Boolean,
     onToggleFollow: () -> Unit,
     onOpenStandings: () -> Unit,
+    onOpenConferences: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -593,6 +595,36 @@ fun LeagueSectionHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (leagueDef != null) {
+                if (leagueDef.isCollege && onOpenConferences != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BroadcastSurface,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .tvRemoteFocusable(
+                                shape = RoundedCornerShape(8.dp),
+                                onClick = onOpenConferences
+                            )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.School,
+                                contentDescription = "Browse $leagueShortName conferences",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Conferences",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = BroadcastSurface,

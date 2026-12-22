@@ -3,6 +3,7 @@ package com.example.data.sports
 enum class SportCategory(val id: String, val label: String) {
     ALL("all", "All Sports"),
     FOLLOWING("following", "Following"),
+    COLLEGE("college", "College Sports"),
     FOOTBALL("football", "Football"),
     BASKETBALL("basketball", "Basketball"),
     BASEBALL_SOFTBALL("baseball", "Baseball & Softball"),
@@ -22,7 +23,9 @@ data class LeagueDefinition(
     val espnLeague: String,
     val fallbackBroadcastHints: List<String> = emptyList(),
     val filterUsaOnly: Boolean = false,
-    val isFeaturedDefault: Boolean = false
+    val isFeaturedDefault: Boolean = false,
+    val isCollege: Boolean = false,
+    val defaultScoreboardGroup: String? = null
 ) {
     val slug: String get() = "$espnSport/$espnLeague"
 }
@@ -47,8 +50,10 @@ object SportsCatalog {
             category = SportCategory.FOOTBALL,
             espnSport = "football",
             espnLeague = "college-football",
-            fallbackBroadcastHints = listOf("ESPN", "ABC", "FOX", "CBS", "FS1", "BTN", "SEC Network", "ACC Network"),
-            isFeaturedDefault = true
+            fallbackBroadcastHints = listOf("ESPN", "ABC", "FOX", "CBS", "FS1", "BTN", "SEC Network", "ACC Network", "ESPNU", "ESPN+"),
+            isFeaturedDefault = true,
+            isCollege = true,
+            defaultScoreboardGroup = "80"
         ),
 
         // Basketball
@@ -69,8 +74,10 @@ object SportsCatalog {
             category = SportCategory.BASKETBALL,
             espnSport = "basketball",
             espnLeague = "mens-college-basketball",
-            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "CBS", "FOX", "FS1", "BTN", "SEC Network", "ACC Network", "TNT", "TBS"),
-            isFeaturedDefault = true
+            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "CBS", "FOX", "FS1", "BTN", "SEC Network", "ACC Network", "TNT", "TBS", "ESPN+"),
+            isFeaturedDefault = true,
+            isCollege = true,
+            defaultScoreboardGroup = "50"
         ),
         LeagueDefinition(
             id = "ncaaw",
@@ -80,7 +87,9 @@ object SportsCatalog {
             espnSport = "basketball",
             espnLeague = "womens-college-basketball",
             fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ABC", "FOX", "FS1", "BTN", "SEC Network", "ACC Network", "ESPN+"),
-            isFeaturedDefault = true
+            isFeaturedDefault = true,
+            isCollege = true,
+            defaultScoreboardGroup = "50"
         ),
         LeagueDefinition(
             id = "wnba",
@@ -110,7 +119,8 @@ object SportsCatalog {
             category = SportCategory.BASEBALL_SOFTBALL,
             espnSport = "baseball",
             espnLeague = "college-baseball",
-            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ESPNU", "SEC Network", "ACC Network", "BTN", "ESPN+")
+            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ESPNU", "SEC Network", "ACC Network", "BTN", "ESPN+"),
+            isCollege = true
         ),
         LeagueDefinition(
             id = "college_softball",
@@ -119,7 +129,8 @@ object SportsCatalog {
             category = SportCategory.BASEBALL_SOFTBALL,
             espnSport = "baseball",
             espnLeague = "college-softball",
-            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ESPNU", "SEC Network", "ACC Network", "BTN", "ESPN+")
+            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ESPNU", "SEC Network", "ACC Network", "BTN", "ESPN+"),
+            isCollege = true
         ),
 
         // Soccer - MLS & Major International Leagues
@@ -234,7 +245,8 @@ object SportsCatalog {
             category = SportCategory.SOCCER_COLLEGE,
             espnSport = "soccer",
             espnLeague = "usa.ncaa.m.1",
-            fallbackBroadcastHints = listOf("ESPN+", "ESPNU", "ACC Network", "BTN", "SEC Network")
+            fallbackBroadcastHints = listOf("ESPN+", "ESPNU", "ACC Network", "BTN", "SEC Network"),
+            isCollege = true
         ),
         LeagueDefinition(
             id = "ncaa_soccer_w",
@@ -243,7 +255,8 @@ object SportsCatalog {
             category = SportCategory.SOCCER_COLLEGE,
             espnSport = "soccer",
             espnLeague = "usa.ncaa.w.1",
-            fallbackBroadcastHints = listOf("ESPN+", "ESPNU", "ACC Network", "BTN", "SEC Network")
+            fallbackBroadcastHints = listOf("ESPN+", "ESPNU", "ACC Network", "BTN", "SEC Network"),
+            isCollege = true
         ),
 
         // World Cup & USA National Teams (Men's & Women's)
@@ -286,16 +299,7 @@ object SportsCatalog {
             filterUsaOnly = true
         ),
 
-        // College Volleyball (Men's & Women's)
-        LeagueDefinition(
-            id = "ncaa_volleyball_m",
-            name = "Men's College Volleyball",
-            shortName = "NCAA MVB",
-            category = SportCategory.VOLLEYBALL,
-            espnSport = "volleyball",
-            espnLeague = "mens-college-volleyball",
-            fallbackBroadcastHints = listOf("ESPN+", "ESPNU", "BTN", "ACC Network", "ESPN2")
-        ),
+        // College Volleyball (Women's & Men's)
         LeagueDefinition(
             id = "ncaa_volleyball_w",
             name = "Women's College Volleyball",
@@ -303,7 +307,18 @@ object SportsCatalog {
             category = SportCategory.VOLLEYBALL,
             espnSport = "volleyball",
             espnLeague = "womens-college-volleyball",
-            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ESPNU", "BTN", "SEC Network", "ACC Network", "ABC", "ESPN+")
+            fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ESPNU", "BTN", "SEC Network", "ACC Network", "ABC", "ESPN+"),
+            isCollege = true
+        ),
+        LeagueDefinition(
+            id = "ncaa_volleyball_m",
+            name = "Men's College Volleyball",
+            shortName = "NCAA MVB",
+            category = SportCategory.VOLLEYBALL,
+            espnSport = "volleyball",
+            espnLeague = "mens-college-volleyball",
+            fallbackBroadcastHints = listOf("ESPN+", "ESPNU", "BTN", "ACC Network", "ESPN2"),
+            isCollege = true
         ),
 
         // Other Sports
@@ -373,9 +388,22 @@ object SportsCatalog {
         )
     )
 
+    val collegeLeagues: List<LeagueDefinition> = listOf(
+        "cfb",
+        "ncaam",
+        "ncaaw",
+        "ncaa_soccer_m",
+        "ncaa_soccer_w",
+        "college_baseball",
+        "college_softball",
+        "ncaa_volleyball_w",
+        "ncaa_volleyball_m"
+    ).mapNotNull { id -> leagues.find { it.id == id } }
+
     fun leaguesForCategory(category: SportCategory): List<LeagueDefinition> = when (category) {
         SportCategory.ALL -> leagues.filter { it.isFeaturedDefault }
         SportCategory.FOLLOWING -> leagues
+        SportCategory.COLLEGE -> collegeLeagues
         else -> leagues.filter { it.category == category }
     }
 

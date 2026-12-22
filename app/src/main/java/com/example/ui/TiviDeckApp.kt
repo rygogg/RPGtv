@@ -222,6 +222,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                     enabled = activePlayback == null &&
                         activeVodDetail == null &&
                         sportsUiState.activeMatchCentre == null &&
+                        !(currentTab == AppDestination.SPORTS_HUB &&
+                            (sportsUiState.activeTeamSchedule != null || sportsUiState.selectedCollegeConference != null)) &&
                         !showSplash &&
                         (
                             currentTab == AppDestination.PLAYLISTS ||
@@ -909,6 +911,14 @@ private fun MainTabContent(
                 onSelectLeague = viewModel::selectSportsLeague,
                 onSelectStandingsLeague = viewModel::selectStandingsLeague,
                 onOpenLeagueStandings = viewModel::openLeagueStandings,
+                onOpenCollegeConferences = viewModel::openCollegeConferences,
+                onSelectCollegeLeague = viewModel::selectCollegeLeague,
+                onOpenCollegeConference = viewModel::openCollegeConference,
+                onCloseCollegeConference = viewModel::closeCollegeConference,
+                onOpenCollegeTeamSchedule = viewModel::openCollegeTeamSchedule,
+                onCloseCollegeTeamSchedule = viewModel::closeCollegeTeamSchedule,
+                onToggleFollowConference = viewModel::toggleFollowConference,
+                onOpenFollowedConference = viewModel::openFollowedConference,
                 onToggleOnlyMatched = viewModel::toggleOnlyMatchedChannels,
                 onToggleOnlyLive = viewModel::toggleOnlyLiveNow,
                 onToggleHideScores = viewModel::toggleHideScores,

@@ -56,10 +56,19 @@ class EspnSportsService(private val httpClient: OkHttpClient) {
             }
         }
 
+        val groupParam = league.defaultScoreboardGroup?.let { "&groups=$it" }.orEmpty()
+        val limit = if (league.isCollege) 200 else 80
         val url =
-            "https://site.api.espn.com/apis/site/v2/sports/${league.espnSport}/${league.espnLeague}/scoreboard?dates=$dateKeyYyyyMmDd&limit=80"
-        val body = executeGet(url) ?: return@withContext emptyList()
-        val parsed = parseScoreboardJson(body, league)
+            "https://site.api.espn.com/apis/site/v2/sports/${league.espnSport}/${league.espnLeague}/scoreboard?dates=$dateKeyYyyyMmDd$groupParam&limit=$limit"
+        var body = executeGet(url)
+        var parsed = body?.let { parseScoreboardJson(it, league) }.orEmpty()
+        if (parsed.isEmpty() && groupParam.isNotEmpty()) {
+            val fallbackUrl =
+                "https://site.api.espn.com/apis/site/v2/sports/${league.espnSport}/${league.espnLeague}/scoreboard?dates=$dateKeyYyyyMmDd&limit=$limit"
+            body = executeGet(fallbackUrl)
+            parsed = body?.let { parseScoreboardJson(it, league) }.orEmpty()
+        }
+        if (body == null) return@withContext emptyList()
         scoreboardCache[cacheKey] = CacheEntry(now, parsed)
         parsed
     }
@@ -132,7 +141,7 @@ class EspnSportsService(private val httpClient: OkHttpClient) {
         }
     }
 
-    private fun parseScoreboardJson(jsonStr: String, league: LeagueDefinition): List<SportEvent> {
+    internal fun parseScoreboardJson(jsonStr: String, league: LeagueDefinition): List<SportEvent> {
         val results = mutableListOf<SportEvent>()
         try {
             val root = JSONObject(jsonStr)

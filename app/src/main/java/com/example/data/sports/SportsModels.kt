@@ -5,6 +5,7 @@ import com.example.data.local.ChannelEntity
 enum class SportsHubTab(val id: String, val label: String) {
     FIXTURES("fixtures", "Fixtures"),
     LIVE("live", "Live Now"),
+    COLLEGE("college", "College"),
     CHANNELS("channels", "Sports Channels"),
     STANDINGS("standings", "Standings"),
     FOLLOWING("following", "Following")
@@ -138,4 +139,44 @@ data class LiveScoreAlert(
     val summaryText: String,
     val statusDetail: String,
     val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class CollegeTeamInfo(
+    val id: String,
+    val leagueId: String,
+    val conferenceId: String,
+    val conferenceName: String,
+    val name: String,
+    val shortName: String,
+    val abbreviation: String,
+    val logoUrl: String,
+    val colorHex: String = "",
+    val overallRecord: String = "",
+    val conferenceRecord: String = "",
+    val rank: Int? = null
+)
+
+data class CollegeConference(
+    val id: String,
+    val leagueId: String,
+    val name: String,
+    val shortName: String,
+    val abbreviation: String,
+    val divisionName: String = "",
+    val logoUrl: String = "",
+    val teams: List<CollegeTeamInfo> = emptyList()
+)
+
+data class CollegeSportDirectory(
+    val leagueId: String,
+    val leagueName: String,
+    val conferences: List<CollegeConference>
+)
+
+data class TeamScheduleDetail(
+    val team: CollegeTeamInfo,
+    val league: LeagueDefinition,
+    val seasonRecord: String = "",
+    val standingSummary: String = "",
+    val events: List<SportEvent> = emptyList()
 )

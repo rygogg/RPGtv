@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
@@ -59,6 +60,8 @@ import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgProgramEntity
 import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.ScheduledRecordingEntity
+import com.example.data.sports.CollegeConference
+import com.example.data.sports.CollegeTeamInfo
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LeagueDefinition
 import com.example.data.sports.SportCategory
@@ -92,6 +95,14 @@ fun SportsHubScreen(
     onSelectLeague: (String?) -> Unit,
     onSelectStandingsLeague: (String) -> Unit,
     onOpenLeagueStandings: (String) -> Unit,
+    onOpenCollegeConferences: (String) -> Unit,
+    onSelectCollegeLeague: (String) -> Unit,
+    onOpenCollegeConference: (CollegeConference) -> Unit,
+    onCloseCollegeConference: () -> Unit,
+    onOpenCollegeTeamSchedule: (CollegeTeamInfo) -> Unit,
+    onCloseCollegeTeamSchedule: () -> Unit,
+    onToggleFollowConference: (leagueId: String, conference: CollegeConference) -> Unit,
+    onOpenFollowedConference: (FollowedSportsItemEntity) -> Unit,
     onToggleOnlyMatched: () -> Unit,
     onToggleOnlyLive: () -> Unit,
     onToggleHideScores: () -> Unit,
@@ -191,6 +202,7 @@ fun SportsHubScreen(
                         onToggleOnlyMatched = onToggleOnlyMatched,
                         onToggleFollowLeague = onToggleFollowLeague,
                         onOpenLeagueStandings = onOpenLeagueStandings,
+                        onOpenCollegeConferences = onOpenCollegeConferences,
                         onOpenMatchCentre = onOpenMatchCentre,
                         onWatchChannel = onWatchChannel,
                         onAddToMultiview = onAddToMultiview,
@@ -208,6 +220,25 @@ fun SportsHubScreen(
                         onAddToMultiview = onAddToMultiview,
                         onLaunchLiveGamesMultiview = onLaunchLiveGamesMultiview,
                         onSwitchToFixtures = { onSelectTab(SportsHubTab.FIXTURES) }
+                    )
+                }
+
+                SportsHubTab.COLLEGE -> {
+                    CollegeSportsTabContent(
+                        uiState = uiState,
+                        followedIds = followedIds,
+                        hideScores = settings.hideScores,
+                        gridColumns = gridColumns,
+                        onSelectCollegeLeague = onSelectCollegeLeague,
+                        onOpenConference = onOpenCollegeConference,
+                        onCloseConference = onCloseCollegeConference,
+                        onOpenTeamSchedule = onOpenCollegeTeamSchedule,
+                        onCloseTeamSchedule = onCloseCollegeTeamSchedule,
+                        onToggleFollowConference = onToggleFollowConference,
+                        onToggleFollowTeam = onToggleFollowTeam,
+                        onOpenLeagueStandings = onOpenLeagueStandings,
+                        onOpenMatchCentre = onOpenMatchCentre,
+                        onRefresh = onRefresh
                     )
                 }
 
@@ -243,6 +274,7 @@ fun SportsHubScreen(
                         onOpenMatchCentre = onOpenMatchCentre,
                         onToggleFollowLeague = onToggleFollowLeague,
                         onToggleFollowTeam = onToggleFollowTeam,
+                        onOpenFollowedConference = onOpenFollowedConference,
                         onDeleteRecording = onDeleteRecording
                     )
                 }
@@ -407,6 +439,13 @@ private fun SportsCommandHeader(
                                     .clip(CircleShape)
                                     .background(if (selected) MaterialTheme.colorScheme.onPrimary else LiveCrimson)
                             )
+                        } else if (tab == SportsHubTab.COLLEGE) {
+                            Icon(
+                                imageVector = Icons.Filled.School,
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
                         } else if (tab == SportsHubTab.FOLLOWING) {
                             Icon(
                                 imageVector = Icons.Filled.Star,
@@ -468,6 +507,7 @@ private fun FixturesTabContent(
     onToggleOnlyMatched: () -> Unit,
     onToggleFollowLeague: (LeagueDefinition) -> Unit,
     onOpenLeagueStandings: (String) -> Unit,
+    onOpenCollegeConferences: (String) -> Unit,
     onOpenMatchCentre: (SportEvent) -> Unit,
     onWatchChannel: (ChannelEntity, String, SportEvent?) -> Unit,
     onAddToMultiview: (ChannelEntity) -> Unit,
@@ -802,6 +842,11 @@ private fun FixturesTabContent(
                         isFollowed = isFollowed,
                         onToggleFollow = { leagueDef?.let(onToggleFollowLeague) },
                         onOpenStandings = { onOpenLeagueStandings(leagueId) },
+                        onOpenConferences = if (leagueDef?.isCollege == true) {
+                            { onOpenCollegeConferences(leagueId) }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
