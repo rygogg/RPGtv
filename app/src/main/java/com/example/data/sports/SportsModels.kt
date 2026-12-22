@@ -2,6 +2,14 @@ package com.example.data.sports
 
 import com.example.data.local.ChannelEntity
 
+enum class SportsHubTab(val id: String, val label: String) {
+    FIXTURES("fixtures", "Fixtures"),
+    LIVE("live", "Live Now"),
+    CHANNELS("channels", "Sports Channels"),
+    STANDINGS("standings", "Standings"),
+    FOLLOWING("following", "Following")
+}
+
 enum class EventPhase {
     LIVE,
     UPCOMING,
@@ -71,16 +79,57 @@ data class LineScoreEntry(
     val homeScore: String
 )
 
+data class TeamLineupEntry(
+    val name: String,
+    val jersey: String,
+    val position: String,
+    val isStarter: Boolean,
+    val statsLine: String = ""
+)
+
+data class StandingRow(
+    val rank: Int,
+    val teamId: String,
+    val teamName: String,
+    val teamShortName: String,
+    val teamAbbr: String,
+    val logoUrl: String,
+    val played: String,
+    val wins: String,
+    val losses: String,
+    val drawsOrTies: String,
+    val pointsOrPct: String,
+    val diffOrGb: String,
+    val streak: String
+)
+
+data class StandingGroup(
+    val groupName: String,
+    val rows: List<StandingRow>
+)
+
+data class LeagueStandings(
+    val leagueId: String,
+    val leagueName: String,
+    val isSoccerStyle: Boolean,
+    val groups: List<StandingGroup>
+)
+
 data class MatchCentreDetail(
     val event: SportEvent,
     val venueFull: String,
     val attendance: String,
     val headlineNote: String,
+    val weather: String = "",
+    val oddsSummary: String = "",
     val lineScores: List<LineScoreEntry>,
     val teamStats: List<TeamStatRow>,
     val keyPlays: List<KeyMatchPlay>,
     val awayLeaders: List<String>,
-    val homeLeaders: List<String>
+    val homeLeaders: List<String>,
+    val awayLineup: List<TeamLineupEntry> = emptyList(),
+    val homeLineup: List<TeamLineupEntry> = emptyList(),
+    val standings: LeagueStandings? = null
 )
 
 data class LiveScoreAlert(

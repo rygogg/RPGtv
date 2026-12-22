@@ -420,29 +420,31 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
             }
 
             if (activePlayback == null && sportsUiState.activeMatchCentre != null) {
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                ModalBottomSheet(
-                    onDismissRequest = { viewModel.closeMatchCentre() },
-                    sheetState = sheetState,
-                    containerColor = BroadcastNavy,
-                    dragHandle = null
-                ) {
-                    sportsUiState.activeMatchCentre?.let { detail ->
-                        MatchCentreContent(
-                            detail = detail,
-                            isLoading = sportsUiState.isLoadingMatchCentre,
-                            hideScores = settings.hideScores,
-                            isOverlayMode = false,
-                            onClose = { viewModel.closeMatchCentre() },
-                            onWatchChannel = { ch, ev ->
-                                viewModel.closeMatchCentre()
-                                viewModel.playLiveChannel(ch, ev.shortName, ev)
-                            },
-                            onAddToMultiview = { ch -> viewModel.addToMultiview(ch) },
-                            onScheduleSingleMatch = { ev -> viewModel.scheduleMatchRecording(ev, false) },
-                            onScheduleAllTeamMatches = { ev, team -> viewModel.scheduleMatchRecording(ev, true, team) }
-                        )
-                    }
+                val followedIds = remember(followedSports) { followedSports.map { it.id }.toSet() }
+                sportsUiState.activeMatchCentre?.let { detail ->
+                    MatchCentreContent(
+                        detail = detail,
+                        isLoading = sportsUiState.isLoadingMatchCentre,
+                        hideScores = settings.hideScores,
+                        isOverlayMode = false,
+                        followedIds = followedIds,
+                        manualChannelResults = sportsUiState.manualChannelSearchResults,
+                        isSearchingChannels = sportsUiState.isSearchingManualChannels,
+                        onSearchManualChannels = viewModel::searchManualChannelsForMatch,
+                        onToggleFollowTeam = viewModel::toggleFollowTeam,
+                        onClose = { viewModel.closeMatchCentre() },
+                        onWatchChannel = { ch, ev ->
+                            viewModel.closeMatchCentre()
+                            viewModel.playLiveChannel(ch, ev.shortName, ev)
+                        },
+                        onAddToMultiview = { ch ->
+                            viewModel.addToMultiview(ch)
+                            viewModel.closeMatchCentre()
+                            currentTabName = AppDestination.MULTIVIEW.name
+                        },
+                        onScheduleSingleMatch = { ev -> viewModel.scheduleMatchRecording(ev, false) },
+                        onScheduleAllTeamMatches = { ev, team -> viewModel.scheduleMatchRecording(ev, true, team) }
+                    )
                 }
             }
 
@@ -878,12 +880,16 @@ private fun MainTabContent(
                 uiState = sportsUiState,
                 daySlots = viewModel.daySlots,
                 sportsChannels = sportsChannels,
-                epgPrograms = epgPrograms,
+                epgByTvgId = epgByTvgId,
                 followedItems = followedSports,
+                recordings = recordings,
                 settings = settings,
+                onSelectTab = viewModel::selectSportsTab,
                 onSelectDay = viewModel::selectSportsDay,
                 onSelectCategory = viewModel::selectSportsCategory,
                 onSelectLeague = viewModel::selectSportsLeague,
+                onSelectStandingsLeague = viewModel::selectStandingsLeague,
+                onOpenLeagueStandings = viewModel::openLeagueStandings,
                 onToggleOnlyMatched = viewModel::toggleOnlyMatchedChannels,
                 onToggleOnlyLive = viewModel::toggleOnlyLiveNow,
                 onToggleHideScores = viewModel::toggleHideScores,
@@ -897,7 +903,11 @@ private fun MainTabContent(
                     viewModel.addToMultiview(ch)
                     onNavigateToTab(AppDestination.MULTIVIEW)
                 },
-                onScheduleRecording = viewModel::scheduleMatchRecording,
+                onLaunchLiveGamesMultiview = { channels ->
+                    viewModel.launchLiveGamesMultiview(channels)
+                    onNavigateToTab(AppDestination.MULTIVIEW)
+                },
+                onDeleteRecording = viewModel::deleteRecording,
                 modifier = modifier
             )
         }

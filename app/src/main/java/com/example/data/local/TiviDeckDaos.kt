@@ -114,6 +114,32 @@ interface ChannelDao {
         """
         SELECT * FROM channels
         WHERE isHidden = 0 AND (
+            groupTitle LIKE '%nhl%' OR groupTitle LIKE '%ppv%' OR groupTitle LIKE '%ufc%' OR
+            name LIKE '%dazn%' OR name LIKE '%peacock%' OR name LIKE '%paramount%'
+        )
+        ORDER BY channelNumber ASC, name ASC
+        LIMIT :limit
+        """
+    )
+    fun observeEventSportsChannelsLimited(limit: Int = 300): Flow<List<ChannelEntity>>
+
+    @Query(
+        """
+        SELECT * FROM channels
+        WHERE isHidden = 0 AND (
+            name LIKE '%mls%' OR name LIKE '%f1%' OR name LIKE '%golf%' OR
+            name LIKE '%tennis%' OR name LIKE '%tudn%' OR name LIKE '%usa%'
+        )
+        ORDER BY channelNumber ASC, name ASC
+        LIMIT :limit
+        """
+    )
+    fun observeSpecialtySportsChannelsLimited(limit: Int = 250): Flow<List<ChannelEntity>>
+
+    @Query(
+        """
+        SELECT * FROM channels
+        WHERE isHidden = 0 AND (
             name LIKE '%' || :query || '%' OR
             groupTitle LIKE '%' || :query || '%' OR
             tvgName LIKE '%' || :query || '%'
@@ -123,6 +149,20 @@ interface ChannelDao {
         """
     )
     fun observeSearchLimited(query: String, limit: Int = 300): Flow<List<ChannelEntity>>
+
+    @Query(
+        """
+        SELECT * FROM channels
+        WHERE isHidden = 0 AND (
+            name LIKE '%' || :query || '%' OR
+            groupTitle LIKE '%' || :query || '%' OR
+            tvgName LIKE '%' || :query || '%'
+        )
+        ORDER BY channelNumber ASC, name ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchChannelsOnce(query: String, limit: Int = 40): List<ChannelEntity>
 
     @Query("SELECT * FROM channels WHERE isFavorite = 1 AND isHidden = 0 ORDER BY channelNumber ASC, name ASC LIMIT 500")
     fun observeFavorites(): Flow<List<ChannelEntity>>

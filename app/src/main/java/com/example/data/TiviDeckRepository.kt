@@ -20,6 +20,7 @@ import com.example.data.parser.XmltvParser
 import com.example.data.parser.XtreamClient
 import com.example.data.sports.EspnSportsService
 import com.example.data.sports.LeagueDefinition
+import com.example.data.sports.LeagueStandings
 import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportEvent
 import com.example.data.vod.ExternalCatalogShelf
@@ -71,15 +72,19 @@ class TiviDeckRepository(
     val totalChannelCountFlow: Flow<Int> = channelDao.observeTotalVisibleCount()
     val groupCountsFlow: Flow<List<GroupCount>> = channelDao.observeGroupCounts()
     val sportsChannelsFlow: Flow<List<ChannelEntity>> = combine(
-        channelDao.observeSportsGroupChannelsLimited(400),
+        channelDao.observeSportsGroupChannelsLimited(450),
         channelDao.observeBroadcastSportsChannelsLimited(300),
-        channelDao.observeCableSportsChannelsLimited(250)
-    ) { groups, broadcast, cable ->
-        val seen = HashSet<Long>(groups.size + broadcast.size + cable.size)
-        val merged = ArrayList<ChannelEntity>(groups.size + broadcast.size + cable.size)
+        channelDao.observeCableSportsChannelsLimited(250),
+        channelDao.observeEventSportsChannelsLimited(300),
+        channelDao.observeSpecialtySportsChannelsLimited(250)
+    ) { groups, broadcast, cable, events, specialty ->
+        val seen = HashSet<Long>(groups.size + broadcast.size + cable.size + events.size + specialty.size)
+        val merged = ArrayList<ChannelEntity>(groups.size + broadcast.size + cable.size + events.size + specialty.size)
         for (ch in groups) if (seen.add(ch.id)) merged.add(ch)
         for (ch in broadcast) if (seen.add(ch.id)) merged.add(ch)
         for (ch in cable) if (seen.add(ch.id)) merged.add(ch)
+        for (ch in events) if (seen.add(ch.id)) merged.add(ch)
+        for (ch in specialty) if (seen.add(ch.id)) merged.add(ch)
         merged
     }.flowOn(Dispatchers.Default)
     val favoriteChannelsFlow: Flow<List<ChannelEntity>> = channelDao.observeFavorites()
@@ -844,4 +849,12 @@ class TiviDeckRepository(
 
     suspend fun fetchMatchCentre(event: SportEvent): MatchCentreDetail =
         sportsService.fetchMatchCentre(event)
+
+    suspend fun fetchLeagueStandings(
+        league: LeagueDefinition,
+        forceRefresh: Boolean = false
+    ): LeagueStandings? = sportsService.fetchStandings(league, forceRefresh)
+
+    suspend fun searchChannelsOnce(query: String, limit: Int = 40): List<ChannelEntity> =
+        withContext(Dispatchers.IO) { channelDao.searchChannelsOnce(query.trim(), limit) }
 }

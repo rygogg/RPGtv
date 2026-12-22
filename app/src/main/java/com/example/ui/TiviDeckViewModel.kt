@@ -22,11 +22,13 @@ import com.example.data.parser.M3uParser
 import com.example.data.sports.ChannelMatcher
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LeagueDefinition
+import com.example.data.sports.LeagueStandings
 import com.example.data.sports.LiveScoreAlert
 import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportCategory
 import com.example.data.sports.SportEvent
 import com.example.data.sports.SportsCatalog
+import com.example.data.sports.SportsHubTab
 import com.example.data.trakt.TraktApiClient
 import com.example.data.trakt.TraktTokenStore
 import com.example.data.updater.ApkUpdateInstaller
@@ -100,6 +102,7 @@ data class ChannelGroupFilter(
 )
 
 data class SportsUiState(
+    val activeTab: SportsHubTab = SportsHubTab.FIXTURES,
     val selectedDayOffset: Int = 0,
     val selectedCategory: SportCategory = SportCategory.ALL,
     val selectedLeagueId: String? = null,
@@ -109,8 +112,14 @@ data class SportsUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val events: List<SportEvent> = emptyList(),
+    val allEnrichedEvents: List<SportEvent> = emptyList(),
     val activeMatchCentre: MatchCentreDetail? = null,
-    val isLoadingMatchCentre: Boolean = false
+    val isLoadingMatchCentre: Boolean = false,
+    val selectedStandingsLeagueId: String = "nba",
+    val activeStandings: LeagueStandings? = null,
+    val isLoadingStandings: Boolean = false,
+    val manualChannelSearchResults: List<ChannelEntity> = emptyList(),
+    val isSearchingManualChannels: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -282,27 +291,27 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             ev.copy(matchedStreams = matches, isFollowed = isFollowed)
         }
 
-        val q = ui.searchQuery.trim().lowercase(Locale.US)
-        val filtered = enriched
-            .filter { ev ->
-                if (ui.selectedCategory == SportCategory.FOLLOWING && !ev.isFollowed) return@filter false
-                if (ui.onlyMatchedChannels && ev.matchedStreams.isEmpty()) return@filter false
-                if (ui.onlyLiveNow && ev.phase != EventPhase.LIVE) return@filter false
-                if (q.isNotEmpty()) {
-                    val hay = "${ev.name} ${ev.away.name} ${ev.home.name} ${ev.leagueName} ${ev.broadcasts.joinToString(" ")}".lowercase(Locale.US)
-                    if (!hay.contains(q)) return@filter false
-                }
-                true
-            }
-            .sortedWith(
-                compareByDescending<SportEvent> { it.isFollowed }
-                    .thenBy { phaseSortOrder(it.phase) }
-                    .thenByDescending { it.isUsaNationalMatch }
-                    .thenByDescending { it.matchedStreams.isNotEmpty() }
-                    .thenBy { it.startTimeMs }
-            )
+        val sortedAll = enriched.sortedWith(
+            compareByDescending<SportEvent> { it.isFollowed }
+                .thenBy { phaseSortOrder(it.phase) }
+                .thenByDescending { it.isUsaNationalMatch }
+                .thenByDescending { it.matchedStreams.isNotEmpty() }
+                .thenBy { it.startTimeMs }
+        )
 
-        ui.copy(events = filtered)
+        val q = ui.searchQuery.trim().lowercase(Locale.US)
+        val filtered = sortedAll.filter { ev ->
+            if (ui.selectedCategory == SportCategory.FOLLOWING && !ev.isFollowed) return@filter false
+            if (ui.onlyMatchedChannels && ev.matchedStreams.isEmpty()) return@filter false
+            if (ui.onlyLiveNow && ev.phase != EventPhase.LIVE) return@filter false
+            if (q.isNotEmpty()) {
+                val hay = "${ev.name} ${ev.away.name} ${ev.home.name} ${ev.leagueName} ${ev.broadcasts.joinToString(" ")}".lowercase(Locale.US)
+                if (!hay.contains(q)) return@filter false
+            }
+            true
+        }
+
+        ui.copy(events = filtered, allEnrichedEvents = sortedAll)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SportsUiState())
@@ -336,6 +345,8 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     private var updateDownloadJob: Job? = null
 
     private var sportsFetchJob: Job? = null
+    private var standingsFetchJob: Job? = null
+    private var manualChannelSearchJob: Job? = null
     private var livePollJob: Job? = null
     private var backgroundEpgJob: Job? = null
 
@@ -594,6 +605,76 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     // --- Sports Hub Actions ---
 
+    fun selectSportsTab(tab: SportsHubTab) {
+        _sportsUiState.update { it.copy(activeTab = tab) }
+        if (tab == SportsHubTab.STANDINGS && _sportsUiState.value.activeStandings == null) {
+            loadStandingsForLeague(_sportsUiState.value.selectedStandingsLeagueId, forceRefresh = false)
+        }
+    }
+
+    fun openLeagueStandings(leagueId: String) {
+        _sportsUiState.update {
+            it.copy(
+                activeTab = SportsHubTab.STANDINGS,
+                selectedStandingsLeagueId = leagueId
+            )
+        }
+        loadStandingsForLeague(leagueId, forceRefresh = false)
+    }
+
+    fun selectStandingsLeague(leagueId: String) {
+        _sportsUiState.update { it.copy(selectedStandingsLeagueId = leagueId) }
+        loadStandingsForLeague(leagueId, forceRefresh = false)
+    }
+
+    private fun loadStandingsForLeague(leagueId: String, forceRefresh: Boolean) {
+        standingsFetchJob?.cancel()
+        val league = SportsCatalog.findById(leagueId) ?: return
+        standingsFetchJob = viewModelScope.launch {
+            _sportsUiState.update { it.copy(isLoadingStandings = true) }
+            val result = runCatching { repository.fetchLeagueStandings(league, forceRefresh) }.getOrNull()
+            _sportsUiState.update {
+                it.copy(
+                    isLoadingStandings = false,
+                    activeStandings = result
+                )
+            }
+        }
+    }
+
+    fun launchLiveGamesMultiview(channels: List<ChannelEntity>) {
+        val unique = channels.distinctBy { it.id }.take(4)
+        if (unique.isEmpty()) {
+            _statusMessage.value = "No live matched sports streams available for Multiview"
+            return
+        }
+        _multiviewSlots.value = unique
+        _activeMultiviewAudioIndex.value = 0
+        _statusMessage.value = "Loaded ${unique.size} live games into Game-Day Multiview"
+    }
+
+    fun searchManualChannelsForMatch(query: String) {
+        manualChannelSearchJob?.cancel()
+        val clean = query.trim()
+        if (clean.length < 2) {
+            _sportsUiState.update {
+                it.copy(manualChannelSearchResults = emptyList(), isSearchingManualChannels = false)
+            }
+            return
+        }
+        manualChannelSearchJob = viewModelScope.launch {
+            _sportsUiState.update { it.copy(isSearchingManualChannels = true) }
+            delay(180L)
+            val results = repository.searchChannelsOnce(clean, limit = 30)
+            _sportsUiState.update {
+                it.copy(
+                    manualChannelSearchResults = results,
+                    isSearchingManualChannels = false
+                )
+            }
+        }
+    }
+
     fun selectSportsDay(dayOffset: Int) {
         _sportsUiState.update { it.copy(selectedDayOffset = dayOffset) }
         loadSportsForCurrentSelection(forceRefresh = false)
@@ -623,6 +704,9 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshSports() {
         loadSportsForCurrentSelection(forceRefresh = true)
+        if (_sportsUiState.value.activeTab == SportsHubTab.STANDINGS) {
+            loadStandingsForLeague(_sportsUiState.value.selectedStandingsLeagueId, forceRefresh = true)
+        }
     }
 
     private fun loadSportsForCurrentSelection(forceRefresh: Boolean) {
@@ -691,7 +775,15 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeMatchCentre() {
-        _sportsUiState.update { it.copy(activeMatchCentre = null, isLoadingMatchCentre = false) }
+        manualChannelSearchJob?.cancel()
+        _sportsUiState.update {
+            it.copy(
+                activeMatchCentre = null,
+                isLoadingMatchCentre = false,
+                manualChannelSearchResults = emptyList(),
+                isSearchingManualChannels = false
+            )
+        }
     }
 
     fun toggleFollowTeam(leagueId: String, teamId: String, name: String, shortName: String, logoUrl: String) {
