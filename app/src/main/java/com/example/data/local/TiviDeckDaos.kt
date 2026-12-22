@@ -154,6 +154,12 @@ interface ChannelDao {
     @Query("UPDATE channels SET lastWatchedMs = :timestampMs WHERE id = :channelId")
     suspend fun markWatched(channelId: Long, timestampMs: Long)
 
+    @Query("UPDATE channels SET lastWatchedMs = 0")
+    suspend fun clearAllWatchHistory()
+
+    @Query("SELECT * FROM channels WHERE lastWatchedMs > 0 AND isHidden = 0 ORDER BY lastWatchedMs DESC LIMIT 1")
+    suspend fun getLastWatchedChannelOnce(): ChannelEntity?
+
     @Query("SELECT COUNT(*) FROM channels")
     suspend fun countAll(): Int
 }
@@ -226,6 +232,9 @@ interface VodMovieDao {
         "UPDATE vod_movies SET lastWatchedMs = :timestampMs, resumePositionMs = :positionMs, durationMs = :durationMs WHERE id = :movieId"
     )
     suspend fun updateProgress(movieId: Long, timestampMs: Long, positionMs: Long, durationMs: Long)
+
+    @Query("UPDATE vod_movies SET lastWatchedMs = 0, resumePositionMs = 0")
+    suspend fun clearAllWatchHistory()
 
     @Query("DELETE FROM vod_movies WHERE playlistId = :playlistId")
     suspend fun deleteByPlaylist(playlistId: Long)
@@ -301,6 +310,9 @@ interface VodSeriesDao {
     @Query("UPDATE vod_series SET lastWatchedMs = :timestampMs WHERE id = :seriesId")
     suspend fun markWatched(seriesId: Long, timestampMs: Long)
 
+    @Query("UPDATE vod_series SET lastWatchedMs = 0")
+    suspend fun clearAllWatchHistory()
+
     @Query("DELETE FROM vod_series WHERE playlistId = :playlistId")
     suspend fun deleteByPlaylist(playlistId: Long)
 }
@@ -323,6 +335,9 @@ interface VodEpisodeDao {
         "UPDATE vod_episodes SET lastWatchedMs = :timestampMs, resumePositionMs = :positionMs, durationMs = :durationMs WHERE id = :episodeId"
     )
     suspend fun updateProgress(episodeId: Long, timestampMs: Long, positionMs: Long, durationMs: Long)
+
+    @Query("UPDATE vod_episodes SET lastWatchedMs = 0, resumePositionMs = 0")
+    suspend fun clearAllWatchHistory()
 
     @Query("DELETE FROM vod_episodes WHERE seriesId = :seriesId")
     suspend fun deleteBySeries(seriesId: Long)

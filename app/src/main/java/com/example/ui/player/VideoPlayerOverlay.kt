@@ -83,6 +83,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -91,6 +92,7 @@ import com.example.R
 import com.example.data.local.AppSettings
 import com.example.data.local.AspectRatioMode
 import com.example.data.local.ChannelEntity
+import com.example.data.local.RemoteButtonAction
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LiveScoreAlert
 import com.example.data.sports.MatchCentreDetail
@@ -108,6 +110,9 @@ import com.example.ui.tvguide.QualityPill
 import com.example.ui.vod.formatVodDurationMs
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -143,13 +148,57 @@ fun VideoPlayerOverlay(
     var playbackError by remember { mutableStateOf<String?>(null) }
     var currentPosMs by remember { mutableLongStateOf(session.resumePositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
+    var clockText by remember { mutableStateOf("") }
+    val clockFmt = remember { SimpleDateFormat("h:mm a", Locale.US) }
 
-    val exoPlayer = remember(context) {
+    val exoPlayer = remember(context, settings.bufferSizeMode, settings.customUserAgent) {
         val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
             .setUserAgent(settings.customUserAgent)
+        val buf = settings.bufferSizeMode
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                buf.minBufferMs,
+                buf.maxBufferMs,
+                buf.playbackBufferMs,
+                buf.playbackBufferMs
+            )
+            .build()
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
+    }
+
+    val seekStepMs = (settings.vodSeekStepSeconds.coerceIn(5, 120) * 1000L)
+
+    fun performRemoteAction(action: RemoteButtonAction): Boolean {
+        return when (action) {
+            RemoteButtonAction.NEXT_CHANNEL -> {
+                onChannelNext(); true
+            }
+            RemoteButtonAction.PREV_CHANNEL -> {
+                onChannelPrev(); true
+            }
+            RemoteButtonAction.SHOW_CONTROLS -> {
+                showControls = !showControls; true
+            }
+            RemoteButtonAction.PLAY_PAUSE -> {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                showControls = true
+                true
+            }
+            RemoteButtonAction.SEEK_FORWARD -> {
+                exoPlayer.seekTo(exoPlayer.currentPosition + seekStepMs)
+                showControls = true
+                true
+            }
+            RemoteButtonAction.SEEK_BACKWARD -> {
+                exoPlayer.seekTo((exoPlayer.currentPosition - seekStepMs).coerceAtLeast(0L))
+                showControls = true
+                true
+            }
+            RemoteButtonAction.NONE -> false
+        }
     }
 
     fun currentProgressPct(): Float {
@@ -183,12 +232,24 @@ fun VideoPlayerOverlay(
         exoPlayer.playWhenReady = true
     }
 
-    // Track elapsed position & duration for VOD/Catch-up seekbar
+    // Track elapsed position, duration & live player clock
     LaunchedEffect(exoPlayer, session.streamUrl) {
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             totalDurationMs = exoPlayer.duration.coerceAtLeast(0L)
+            clockText = clockFmt.format(Date())
             delay(1000L)
+        }
+    }
+
+    // Auto-reconnect on transient live stream errors if enabled in Playback settings
+    LaunchedEffect(playbackError, settings.autoReconnectOnError) {
+        if (playbackError != null && settings.autoReconnectOnError && !session.isVod) {
+            delay(3500L)
+            playbackError = null
+            isBuffering = true
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
         }
     }
 
@@ -217,10 +278,10 @@ fun VideoPlayerOverlay(
         }
     }
 
-    // Auto-hide controls after 6 seconds while playing
-    LaunchedEffect(showControls, isPlaying, activeMatchCentre) {
+    // Auto-hide controls after configured timeout while playing
+    LaunchedEffect(showControls, isPlaying, activeMatchCentre, settings.osdTimeoutSeconds) {
         if (showControls && isPlaying && activeMatchCentre == null) {
-            delay(6000L)
+            delay(settings.osdTimeoutSeconds.coerceIn(2, 30) * 1000L)
             showControls = false
         }
     }
@@ -261,6 +322,11 @@ fun VideoPlayerOverlay(
                         Key.Info -> {
                             showControls = !showControls; true
                         }
+                        Key.DirectionUp -> if (!showControls) performRemoteAction(settings.remoteUpAction) else false
+                        Key.DirectionDown -> if (!showControls) performRemoteAction(settings.remoteDownAction) else false
+                        Key.DirectionLeft -> if (!showControls) performRemoteAction(settings.remoteLeftAction) else false
+                        Key.DirectionRight -> if (!showControls) performRemoteAction(settings.remoteRightAction) else false
+                        Key.DirectionCenter, Key.Enter -> if (!showControls) performRemoteAction(settings.remoteOkAction) else false
                         else -> false
                     }
                 } else false
@@ -371,16 +437,18 @@ fun VideoPlayerOverlay(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
+            val osdTopAlpha = if (settings.transparentOsd) 0.78f else 0.96f
+            val osdBottomAlpha = if (settings.transparentOsd) 0.86f else 0.98f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.82f),
+                                Color.Black.copy(alpha = osdTopAlpha),
                                 Color.Transparent,
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.88f)
+                                Color.Black.copy(alpha = osdBottomAlpha)
                             )
                         )
                     )
@@ -503,6 +571,20 @@ fun VideoPlayerOverlay(
                             contentDescription = "Scrobble to Trakt",
                             tint = if (isTraktScrobbling) LiveCrimson else Color.White
                         )
+                    }
+
+                    if (settings.showPlayerClock && clockText.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Black.copy(alpha = 0.55f)
+                        ) {
+                            Text(
+                                text = clockText,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     if (!session.isVod) {
@@ -631,10 +713,10 @@ fun VideoPlayerOverlay(
                                 )
                             }
                             IconButton(
-                                onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                                onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - seekStepMs).coerceAtLeast(0L)) },
                                 modifier = Modifier.tvFocusRing(CircleShape)
                             ) {
-                                Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = Color.White)
+                                Icon(Icons.Filled.Replay10, contentDescription = "Rewind ${settings.vodSeekStepSeconds} seconds", tint = Color.White)
                             }
                             Surface(
                                 shape = CircleShape,
@@ -654,10 +736,10 @@ fun VideoPlayerOverlay(
                                 }
                             }
                             IconButton(
-                                onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
+                                onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + seekStepMs) },
                                 modifier = Modifier.tvFocusRing(CircleShape)
                             ) {
-                                Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
+                                Icon(Icons.Filled.Forward10, contentDescription = "Forward ${settings.vodSeekStepSeconds} seconds", tint = Color.White)
                             }
                             IconButton(
                                 onClick = onChannelNext,

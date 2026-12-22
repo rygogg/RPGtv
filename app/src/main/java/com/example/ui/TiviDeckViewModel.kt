@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -344,10 +346,18 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             if (_multiviewSlots.value.isEmpty() && initialChannels.size >= 2) {
                 _multiviewSlots.value = initialChannels.take(2)
             }
+            val currentSettings = settingsStore.settingsFlow.first()
+            if (currentSettings.autoCheckUpdates) {
+                checkForAppUpdates(userInitiated = false)
+            }
+            if (currentSettings.turnOnLastChannelOnStart) {
+                repository.getLastWatchedChannelOnce()?.let { lastCh ->
+                    playLiveChannel(lastCh)
+                }
+            }
         }
         loadSportsForCurrentSelection(forceRefresh = false)
         startLiveScorePolling()
-        checkForAppUpdates(userInitiated = false)
     }
 
     private fun buildDaySlots(): List<DaySlot> {
@@ -935,6 +945,150 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     }
 
     // --- Settings Actions ---
+
+    fun updateSettingBoolean(key: String, value: Boolean) = viewModelScope.launch {
+        settingsStore.updateBoolean(key, value)
+    }
+
+    fun updateSettingInt(key: String, value: Int) = viewModelScope.launch {
+        settingsStore.updateInt(key, value)
+    }
+
+    fun updateSettingString(key: String, value: String) = viewModelScope.launch {
+        settingsStore.updateString(key, value)
+        if (key == "parental_pin") {
+            _statusMessage.value = "Parental PIN updated"
+        } else if (key == "custom_user_agent") {
+            _statusMessage.value = "User-Agent saved"
+        } else if (key == "udp_proxy_address") {
+            _statusMessage.value = if (value.isBlank()) "UDP Proxy cleared" else "UDP Proxy saved"
+        } else if (key == "downloader_code") {
+            _statusMessage.value = if (value.isBlank()) "Downloader code cleared" else "Downloader code saved"
+        }
+    }
+
+    fun syncAllEpg() {
+        val urls = playlists.value.map { it.epgUrl.trim() }
+            .filter { it.startsWith("http", ignoreCase = true) }
+            .distinct()
+        if (urls.isEmpty()) {
+            _statusMessage.value = "No XMLTV EPG URLs found in your playlists yet"
+            return
+        }
+        viewModelScope.launch {
+            _isPlaylistBusy.value = true
+            var total = 0
+            for (url in urls) {
+                repository.syncEpgFromUrl(url, settings.value.customUserAgent).onSuccess { count ->
+                    total += count
+                }
+            }
+            _isPlaylistBusy.value = false
+            _statusMessage.value = "EPG updated ($total programs synced)"
+        }
+    }
+
+    fun clearEpgCache() {
+        viewModelScope.launch {
+            repository.clearEpgCache()
+            _statusMessage.value = "EPG cache cleared"
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            repository.clearAllWatchHistory()
+            _statusMessage.value = "Watch history and VOD resume positions cleared"
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cacheDir = getApplication<Application>().cacheDir
+            val freedBytes = deleteDirectoryContents(cacheDir)
+            val mb = freedBytes / (1024f * 1024f)
+            _statusMessage.value = String.format(Locale.US, "Cleared %.1f MB of app cache", mb)
+        }
+    }
+
+    private fun deleteDirectoryContents(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var freed = 0L
+        dir.listFiles()?.forEach { child ->
+            freed += if (child.isDirectory) {
+                val sub = deleteDirectoryContents(child)
+                child.delete()
+                sub
+            } else {
+                val len = child.length()
+                if (child.delete()) len else 0L
+            }
+        }
+        return freed
+    }
+
+    fun backupSettingsData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val s = settings.value
+                val json = JSONObject().apply {
+                    put("accent_preset", s.accentPreset.id)
+                    put("epg_density", s.epgDensity.id)
+                    put("show_channel_logos", s.showChannelLogos)
+                    put("show_channel_numbers", s.showChannelNumbers)
+                    put("show_catchup_badge", s.showCatchupBadge)
+                    put("epg_time_offset_hours", s.epgTimeOffsetHours)
+                    put("buffer_size_mode", s.bufferSizeMode.id)
+                    put("aspect_ratio_mode", s.aspectRatioMode.id)
+                    put("custom_user_agent", s.customUserAgent)
+                    put("udp_proxy_address", s.udpProxyAddress)
+                    put("osd_timeout_seconds", s.osdTimeoutSeconds)
+                    put("vod_seek_step_seconds", s.vodSeekStepSeconds)
+                    put("hide_adult_content", s.hideAdultContent)
+                    put("downloader_code", s.downloaderCode)
+                }
+                val backupFile = File(getApplication<Application>().filesDir, "rpgtv_settings_backup.json")
+                backupFile.writeText(json.toString(2))
+            }.fold(
+                onSuccess = { _statusMessage.value = "Settings backup saved to device storage" },
+                onFailure = { _statusMessage.value = "Backup failed: ${it.message}" }
+            )
+        }
+    }
+
+    fun restoreSettingsData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val backupFile = File(getApplication<Application>().filesDir, "rpgtv_settings_backup.json")
+                if (!backupFile.exists()) error("No backup file found yet")
+                val json = JSONObject(backupFile.readText())
+                json.optString("accent_preset").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("accent_preset", it) }
+                json.optString("epg_density").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("epg_density", it) }
+                if (json.has("show_channel_logos")) settingsStore.updateBoolean("show_channel_logos", json.optBoolean("show_channel_logos", true))
+                if (json.has("show_channel_numbers")) settingsStore.updateBoolean("show_channel_numbers", json.optBoolean("show_channel_numbers", true))
+                if (json.has("show_catchup_badge")) settingsStore.updateBoolean("show_catchup_badge", json.optBoolean("show_catchup_badge", true))
+                if (json.has("epg_time_offset_hours")) settingsStore.updateInt("epg_time_offset_hours", json.optInt("epg_time_offset_hours", 0))
+                json.optString("buffer_size_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("buffer_size_mode", it) }
+                json.optString("aspect_ratio_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("aspect_ratio_mode", it) }
+                json.optString("custom_user_agent").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("custom_user_agent", it) }
+                if (json.has("udp_proxy_address")) settingsStore.updateString("udp_proxy_address", json.optString("udp_proxy_address"))
+                if (json.has("osd_timeout_seconds")) settingsStore.updateInt("osd_timeout_seconds", json.optInt("osd_timeout_seconds", 6))
+                if (json.has("vod_seek_step_seconds")) settingsStore.updateInt("vod_seek_step_seconds", json.optInt("vod_seek_step_seconds", 15))
+                if (json.has("hide_adult_content")) settingsStore.updateBoolean("hide_adult_content", json.optBoolean("hide_adult_content", true))
+                if (json.has("downloader_code")) settingsStore.updateString("downloader_code", json.optString("downloader_code"))
+            }.fold(
+                onSuccess = { _statusMessage.value = "Settings restored from backup" },
+                onFailure = { _statusMessage.value = "Restore failed: ${it.message}" }
+            )
+        }
+    }
+
+    fun resetAllSettings() {
+        viewModelScope.launch {
+            settingsStore.resetToDefaults()
+            _statusMessage.value = "All settings restored to factory defaults"
+        }
+    }
 
     fun setAccentPreset(preset: AccentPreset) = viewModelScope.launch { settingsStore.setAccentPreset(preset) }
     fun setEpgDensity(density: EpgDensity) = viewModelScope.launch { settingsStore.setEpgDensity(density) }

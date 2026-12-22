@@ -89,6 +89,7 @@ import com.example.data.updater.UpdateInstallState
 import com.example.ui.multiview.MultiviewScreen
 import com.example.ui.player.VideoPlayerOverlay
 import com.example.ui.playlists.PlaylistManagerScreen
+import com.example.ui.settings.SettingsCallbacks
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.UpdateAvailableDialog
 import com.example.ui.sports.MatchCentreContent
@@ -217,7 +218,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                         sportsUiState.activeMatchCentre == null &&
                         !showSplash &&
                         (
-                            (useNavigationRail && !isNavRailFocused) ||
+                            (useNavigationRail && settings.tvBackToSidebar && !isNavRailFocused) ||
                                 (!useNavigationRail && currentTab != AppDestination.DISCOVER)
                             )
                 ) {
@@ -957,29 +958,45 @@ private fun MainTabContent(
         }
 
         AppDestination.SETTINGS -> {
+            val totalMovies by viewModel.vod.totalMovieCount.collectAsStateWithLifecycle()
+            val totalSeries by viewModel.vod.totalSeriesCount.collectAsStateWithLifecycle()
+            val callbacks = remember(viewModel) {
+                SettingsCallbacks(
+                    onUpdateBoolean = viewModel::updateSettingBoolean,
+                    onUpdateInt = viewModel::updateSettingInt,
+                    onUpdateString = viewModel::updateSettingString,
+                    onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                    onRefreshPlaylist = viewModel::refreshPlaylist,
+                    onDeletePlaylist = viewModel::deletePlaylist,
+                    onRefreshAllPlaylistsVod = viewModel::refreshAllPlaylistsForVod,
+                    onSyncAllEpg = viewModel::syncAllEpg,
+                    onSyncManualEpgUrl = viewModel::syncManualEpgUrl,
+                    onClearEpgCache = viewModel::clearEpgCache,
+                    onClearWatchHistory = viewModel::clearWatchHistory,
+                    onClearAppCache = viewModel::clearAppCache,
+                    onBackupSettings = viewModel::backupSettingsData,
+                    onRestoreSettings = viewModel::restoreSettingsData,
+                    onResetSettings = viewModel::resetAllSettings,
+                    onDeleteRecording = viewModel::deleteRecording,
+                    onCheckForUpdates = { viewModel.checkForAppUpdates(userInitiated = true) },
+                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                    onRetryInstallDownloadedApk = viewModel::retryInstallDownloadedApk
+                )
+            }
             SettingsScreen(
                 settings = settings,
+                playlists = playlists,
+                totalChannels = totalChannelCount,
+                totalMovies = totalMovies,
+                totalSeries = totalSeries,
+                epgProgramCount = epgPrograms.size,
+                isPlaylistBusy = isPlaylistBusy,
                 recordings = recordings,
                 followedSports = followedSports,
-                onSelectAccent = viewModel::setAccentPreset,
-                onSelectEpgDensity = viewModel::setEpgDensity,
-                onToggleShowLogos = viewModel::setShowChannelLogos,
-                onToggleShowNumbers = viewModel::setShowChannelNumbers,
-                onToggleShowCatchup = viewModel::setShowCatchupBadge,
-                onChangeEpgOffset = viewModel::setEpgTimeOffset,
-                onToggleHideScores = viewModel::toggleHideScores,
-                onToggleSportsPopups = viewModel::setSportsModePopups,
-                onSelectAspectRatio = viewModel::setAspectRatio,
-                onChangeExtraBuffer = viewModel::setExtraBufferMinutes,
-                onDeleteRecording = viewModel::deleteRecording,
-                onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
                 updateInfo = updateInfo,
                 updateInstallState = updateInstallState,
                 isCheckingUpdates = isCheckingUpdates,
-                onCheckForUpdates = { viewModel.checkForAppUpdates(userInitiated = true) },
-                onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                onRetryInstallDownloadedApk = viewModel::retryInstallDownloadedApk,
-                onSaveDownloaderCode = viewModel::setDownloaderCode,
+                callbacks = callbacks,
                 modifier = modifier
             )
         }

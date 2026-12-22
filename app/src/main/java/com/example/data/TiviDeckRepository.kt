@@ -808,6 +808,21 @@ class TiviDeckRepository(
         channelDao.markWatched(channelId, System.currentTimeMillis())
     }
 
+    suspend fun getLastWatchedChannelOnce(): ChannelEntity? = withContext(Dispatchers.IO) {
+        channelDao.getLastWatchedChannelOnce()
+    }
+
+    suspend fun clearEpgCache() = withContext(Dispatchers.IO) {
+        epgDao.clearAll()
+    }
+
+    suspend fun clearAllWatchHistory() = withContext(Dispatchers.IO) {
+        channelDao.clearAllWatchHistory()
+        vodMovieDao.clearAllWatchHistory()
+        vodSeriesDao.clearAllWatchHistory()
+        vodEpisodeDao.clearAllWatchHistory()
+    }
+
     suspend fun toggleFollowItem(item: FollowedSportsItemEntity, currentlyFollowed: Boolean) =
         withContext(Dispatchers.IO) {
             if (currentlyFollowed) followedDao.deleteById(item.id) else followedDao.upsert(item)
