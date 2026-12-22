@@ -1,6 +1,10 @@
 package com.example.ui.vod
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -24,8 +28,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
@@ -40,18 +47,37 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
+import com.example.data.local.AppSettings
+import com.example.data.local.TrailerAutoplayMode
 import com.example.data.local.VodEpisodeEntity
 import com.example.data.local.VodMovieEntity
 import com.example.data.local.VodSeriesEntity
@@ -63,11 +89,27 @@ import com.example.ui.theme.StadiumEmerald
 import com.example.ui.theme.TrophyAmber
 import com.example.ui.theme.tvFocusRing
 import com.example.ui.theme.tvRemoteFocusable
+import okhttp3.OkHttpClient
 import java.util.Locale
 
+private fun isUnmeteredNonCellular(context: Context): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val isWifiOrEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        isWifiOrEthernet && !isCellular && !cm.isActiveNetworkMetered
+    }.getOrDefault(false)
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 fun VodDetailOverlay(
     detail: ActiveVodDetail,
+    settings: AppSettings,
+    httpClient: OkHttpClient,
     onClose: () -> Unit,
     onPlayMovie: (VodMovieEntity, Boolean) -> Unit,
     onToggleMovieFavorite: (VodMovieEntity) -> Unit,
@@ -78,6 +120,7 @@ fun VodDetailOverlay(
     onOpenMatchedMovie: (VodMovieEntity) -> Unit,
     onOpenMatchedSeries: (VodSeriesEntity) -> Unit
 ) {
+    val context = LocalContext.current
     BackHandler(onBack = onClose)
 
     val backdropUrl = when (detail) {
@@ -86,15 +129,109 @@ fun VodDetailOverlay(
         is ActiveVodDetail.ExternalItem -> detail.item.backdropUrl.ifBlank { detail.item.posterUrl }
     }
 
+    val previewStreamUrl = when (detail) {
+        is ActiveVodDetail.Movie -> detail.movie.streamUrl
+        is ActiveVodDetail.Series -> detail.episodes.firstOrNull()?.streamUrl.orEmpty()
+        is ActiveVodDetail.ExternalItem -> detail.matchedMovies.firstOrNull()?.streamUrl.orEmpty()
+    }
+
+    val isWifiOrEthernet = remember(context) { isUnmeteredNonCellular(context) }
+    var trailerDismissed by remember(previewStreamUrl) { mutableStateOf(false) }
+    var trailerMuted by remember(settings.trailerAutoplayMode, previewStreamUrl) {
+        mutableStateOf(settings.trailerAutoplayMode != TrailerAutoplayMode.WITH_SOUND)
+    }
+
+    val shouldAutoplayTrailer = settings.trailerAutoplayMode != TrailerAutoplayMode.OFF &&
+        isWifiOrEthernet &&
+        !trailerDismissed &&
+        previewStreamUrl.startsWith("http", ignoreCase = true)
+
+    val trailerPlayer = remember(context, shouldAutoplayTrailer, settings.customUserAgent) {
+        if (!shouldAutoplayTrailer) {
+            null
+        } else {
+            val ds = OkHttpDataSource.Factory(httpClient).setUserAgent(settings.customUserAgent)
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(ds))
+                .build()
+                .apply {
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    volume = if (trailerMuted) 0f else 1f
+                }
+        }
+    }
+
+    LaunchedEffect(trailerPlayer, trailerMuted) {
+        trailerPlayer?.volume = if (trailerMuted) 0f else 1f
+    }
+
+    LaunchedEffect(trailerPlayer, previewStreamUrl) {
+        val player = trailerPlayer ?: return@LaunchedEffect
+        if (previewStreamUrl.startsWith("http", ignoreCase = true)) {
+            player.setMediaItem(MediaItem.fromUri(previewStreamUrl))
+            player.prepare()
+            player.playWhenReady = true
+        }
+    }
+
+    DisposableEffect(trailerPlayer) {
+        onDispose {
+            trailerPlayer?.release()
+        }
+    }
+
+    val backdropRequest = remember(context, backdropUrl, settings.sharperAppBackground) {
+        ImageRequest.Builder(context)
+            .data(backdropUrl)
+            .crossfade(true)
+            .allowHardware(settings.sharperAppBackground)
+            .apply {
+                if (settings.sharperAppBackground) {
+                    size(Size.ORIGINAL)
+                } else {
+                    size(640, 360)
+                }
+            }
+            .build()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(BroadcastObsidian)
             .testTag("vod_detail_overlay")
     ) {
-        if (backdropUrl.isNotBlank()) {
+        if (trailerPlayer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        player = trailerPlayer
+                    }
+                },
+                update = { it.player = trailerPlayer },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(360.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                BroadcastObsidian.copy(alpha = 0.35f),
+                                BroadcastObsidian.copy(alpha = 0.78f),
+                                BroadcastObsidian
+                            )
+                        )
+                    )
+            )
+        } else if (backdropUrl.isNotBlank()) {
             AsyncImage(
-                model = backdropUrl,
+                model = backdropRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -124,39 +261,103 @@ fun VodDetailOverlay(
             contentPadding = PaddingValues(18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Top bar with Back button
+            // Top bar with Back button & Trailer Autoplay status/controls
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = BroadcastSurface.copy(alpha = 0.85f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier
-                                .tvFocusRing(CircleShape)
-                                .testTag("vod_detail_back_btn")
+                        Surface(
+                            shape = CircleShape,
+                            color = BroadcastSurface.copy(alpha = 0.85f)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Close details",
-                                tint = Color.White
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier
+                                    .tvFocusRing(CircleShape)
+                                    .testTag("vod_detail_back_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Close details",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                        Text(
+                            text = when (detail) {
+                                is ActiveVodDetail.Movie -> "MOVIE DETAILS"
+                                is ActiveVodDetail.Series -> "SERIES & EPISODES"
+                                is ActiveVodDetail.ExternalItem -> detail.item.sourceName.uppercase(Locale.US)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    if (trailerPlayer != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = BroadcastSurface.copy(alpha = 0.85f)
+                            ) {
+                                Text(
+                                    text = if (trailerMuted) "PREVIEW • MUTED" else "PREVIEW • SOUND",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StadiumEmerald,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(shape = CircleShape, color = BroadcastSurface.copy(alpha = 0.85f)) {
+                                IconButton(
+                                    onClick = { trailerMuted = !trailerMuted },
+                                    modifier = Modifier
+                                        .tvFocusRing(CircleShape)
+                                        .testTag("vod_trailer_mute_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (trailerMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = if (trailerMuted) "Unmute trailer preview" else "Mute trailer preview",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            Surface(shape = CircleShape, color = BroadcastSurface.copy(alpha = 0.85f)) {
+                                IconButton(
+                                    onClick = { trailerDismissed = true },
+                                    modifier = Modifier
+                                        .tvFocusRing(CircleShape)
+                                        .testTag("vod_trailer_stop_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Stop trailer preview",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    } else if (settings.trailerAutoplayMode != TrailerAutoplayMode.OFF && !isWifiOrEthernet && previewStreamUrl.startsWith("http", ignoreCase = true)) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = BroadcastSurface.copy(alpha = 0.82f)
+                        ) {
+                            Text(
+                                text = "Trailer autoplay paused on mobile data",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
-                    Text(
-                        text = when (detail) {
-                            is ActiveVodDetail.Movie -> "MOVIE DETAILS"
-                            is ActiveVodDetail.Series -> "SERIES & EPISODES"
-                            is ActiveVodDetail.ExternalItem -> detail.item.sourceName.uppercase(Locale.US)
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
                 }
             }
 

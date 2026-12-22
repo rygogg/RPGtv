@@ -1,5 +1,10 @@
 package com.example.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,13 +48,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppSettings
 import com.example.data.local.AspectRatioMode
+import com.example.data.local.AudioOutputMode
+import com.example.data.local.AutoFrameRateMode
 import com.example.data.local.BufferSizeMode
 import com.example.data.local.ChannelSortOrder
 import com.example.data.local.DecoderMode
 import com.example.data.local.EpgDensity
 import com.example.data.local.GroupSortOrder
 import com.example.data.local.PlaylistEntity
+import com.example.data.local.SubtitlePreferenceMode
+import com.example.data.local.SubtitleSizePreset
+import com.example.data.local.TrailerAutoplayMode
 import com.example.data.local.TvGuidePreviewMode
+import com.example.data.local.TvGuideStartMode
 import com.example.data.local.UiFontScale
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.BroadcastObsidian
@@ -477,9 +488,29 @@ fun AppearanceSettingsPane(
             labelOf = { it.label },
             onSelect = { callbacks.onUpdateString("ui_font_scale", it.id) }
         )
+        TiviSettingsToggleRow(
+            title = "Sharper App Background",
+            subtitle = "Sharper theme pictures on a big TV, though a slower device may stutter a little more.",
+            checked = settings.sharperAppBackground,
+            onCheckedChange = { callbacks.onUpdateBoolean("sharper_app_background", it) }
+        )
     }
 
     TiviSettingsGroupCard(title = "TV Guide Layout") {
+        TiviSettingsChoiceRow(
+            title = "TV Guide starts at now",
+            subtitle = "Earlier programs let Left in TV Guide go back through the last hours, to play them from catch-up.",
+            options = TvGuideStartMode.entries,
+            selected = settings.tvGuideStartMode,
+            labelOf = { it.label },
+            onSelect = { callbacks.onUpdateString("tv_guide_start_mode", it.id) }
+        )
+        TiviSettingsToggleRow(
+            title = "Preview follows the cursor in TV Guide",
+            subtitle = "On, the preview switches to the channel you highlight; off, it keeps the current channel.",
+            checked = settings.previewFollowsCursorInGuide,
+            onCheckedChange = { callbacks.onUpdateBoolean("preview_follows_cursor", it) }
+        )
         TiviSettingsChoiceRow(
             title = "EPG Row Density",
             subtitle = "Choose how many channels fit on screen at once",
@@ -573,6 +604,45 @@ fun PlaybackSettingsPane(
     settings: AppSettings,
     callbacks: SettingsCallbacks
 ) {
+    TiviSettingsGroupCard(title = "Timeshift & Live Streaming") {
+        TiviSettingsToggleRow(
+            title = "Timeshift",
+            subtitle = "Pause and rewind live channels; the channel being watched is saved to the device.",
+            checked = settings.timeshiftEnabled,
+            onCheckedChange = { callbacks.onUpdateBoolean("timeshift_enabled", it) }
+        )
+        AnimatedVisibility(
+            visible = settings.timeshiftEnabled,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = BroadcastObsidian.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    TiviSettingsChoiceRow(
+                        title = "Timeshift Length",
+                        subtitle = "Maximum live rewind window stored on this device",
+                        options = listOf(15, 30, 60, 90, 120, 180),
+                        selected = settings.timeshiftLengthMinutes,
+                        labelOf = { "${it} min" },
+                        onSelect = { callbacks.onUpdateInt("timeshift_length_minutes", it) }
+                    )
+                }
+            }
+        }
+        TiviSettingsToggleRow(
+            title = "Low latency live",
+            subtitle = "Keeps live channels closer to the broadcast, good for sport, but a weak connection stutters more.",
+            checked = settings.lowLatencyLive,
+            onCheckedChange = { callbacks.onUpdateBoolean("low_latency_live", it) }
+        )
+    }
+
     TiviSettingsGroupCard(title = "ExoPlayer Engine & Buffering") {
         TiviSettingsChoiceRow(
             title = "Buffer Size",
@@ -581,6 +651,14 @@ fun PlaybackSettingsPane(
             selected = settings.bufferSizeMode,
             labelOf = { it.label },
             onSelect = { callbacks.onUpdateString("buffer_size_mode", it.id) }
+        )
+        TiviSettingsChoiceRow(
+            title = "Auto frame rate",
+            subtitle = "Smoother sport and films at 25 or 50 frames per second, but on some TVs the screen goes black for a moment when the channel is changed.",
+            options = AutoFrameRateMode.entries,
+            selected = settings.autoFrameRateMode,
+            labelOf = { it.label },
+            onSelect = { callbacks.onUpdateString("auto_frame_rate_mode", it.id) }
         )
         TiviSettingsChoiceRow(
             title = "Video Decoder",
@@ -599,18 +677,6 @@ fun PlaybackSettingsPane(
             onSelect = { callbacks.onUpdateString("audio_decoder_mode", it.id) }
         )
         TiviSettingsToggleRow(
-            title = "Audio Passthrough",
-            subtitle = "Pass Dolby/AC3/DTS bitstreams directly to your AV receiver or soundbar",
-            checked = settings.audioPassthrough,
-            onCheckedChange = { callbacks.onUpdateBoolean("audio_passthrough", it) }
-        )
-        TiviSettingsToggleRow(
-            title = "Auto Frame Rate (AFR)",
-            subtitle = "Match TV display refresh rate to 24p/50p/60p video streams when supported",
-            checked = settings.autoFrameRate,
-            onCheckedChange = { callbacks.onUpdateBoolean("auto_frame_rate", it) }
-        )
-        TiviSettingsToggleRow(
             title = "Tunnelled Playback",
             subtitle = "Hardware audio/video synchronization for 4K HDR TVs",
             checked = settings.tunnelledPlayback,
@@ -624,7 +690,48 @@ fun PlaybackSettingsPane(
         )
     }
 
-    TiviSettingsGroupCard(title = "Display, VOD & Sports Overlay") {
+    TiviSettingsGroupCard(title = "Audio & Subtitles") {
+        TiviSettingsChoiceRow(
+            title = "Stereo or Surround",
+            subtitle = "Stereo suits built-in speakers and headphones, surround a sound system.",
+            options = AudioOutputMode.entries,
+            selected = settings.audioOutputMode,
+            labelOf = { it.label },
+            onSelect = { callbacks.onUpdateString("audio_output_mode", it.id) }
+        )
+        TiviSettingsToggleRow(
+            title = "Audio Passthrough",
+            subtitle = "Pass Dolby/AC3/DTS bitstreams directly to your AV receiver or soundbar",
+            checked = settings.audioPassthrough,
+            onCheckedChange = { callbacks.onUpdateBoolean("audio_passthrough", it) }
+        )
+        TiviSettingsChoiceRow(
+            title = "Subtitles",
+            subtitle = "Auto turns on in the system's language when a film or channel has them, Foreign audio when the audio is in another language, Forced only just for foreign speech and signs in films and episodes. On demand only when they are picked.",
+            options = SubtitlePreferenceMode.entries,
+            selected = settings.subtitlePreferenceMode,
+            labelOf = { it.label },
+            onSelect = { callbacks.onUpdateString("subtitle_preference_mode", it.id) }
+        )
+        TiviSettingsChoiceRow(
+            title = "Subtitle Size",
+            subtitle = "How big subtitles are on this screen.",
+            options = SubtitleSizePreset.entries,
+            selected = settings.subtitleSize,
+            labelOf = { it.label },
+            onSelect = { callbacks.onUpdateString("subtitle_size_preset", it.id) }
+        )
+    }
+
+    TiviSettingsGroupCard(title = "Display, Trailers & Sports Overlay") {
+        TiviSettingsChoiceRow(
+            title = "Play Trailers Automatically",
+            subtitle = "A movie or series page plays its trailer by itself, never on mobile data.",
+            options = TrailerAutoplayMode.entries,
+            selected = settings.trailerAutoplayMode,
+            labelOf = { it.label },
+            onSelect = { callbacks.onUpdateString("trailer_autoplay_mode", it.id) }
+        )
         TiviSettingsChoiceRow(
             title = "Default Display Mode / Aspect Ratio",
             subtitle = "Video scaling mode applied when opening any stream",

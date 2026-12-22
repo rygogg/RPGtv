@@ -453,6 +453,8 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                 activeVodDetail?.let { detail ->
                     VodDetailOverlay(
                         detail = detail,
+                        settings = settings,
+                        httpClient = viewModel.repository.httpClient,
                         onClose = viewModel.vod::closeDetail,
                         onPlayMovie = { movie, startOver -> viewModel.playVodMovie(movie, startOver) },
                         onToggleMovieFavorite = viewModel.vod::toggleMovieFavorite,
@@ -756,6 +758,7 @@ private fun MainTabContent(
                 onOpenCatalogsTab = { onNavigateToTab(AppDestination.CATALOGS) },
                 onSyncAllPlaylists = viewModel::refreshAllPlaylistsForVod,
                 onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
+                sharperAppBackground = settings.sharperAppBackground,
                 modifier = modifier
             )
         }
@@ -852,6 +855,7 @@ private fun MainTabContent(
         }
 
         AppDestination.TV_GUIDE -> {
+            val activePlaybackNow by viewModel.activePlayback.collectAsStateWithLifecycle()
             TvGuideScreen(
                 channels = filteredChannels,
                 totalChannelCount = totalChannelCount,
@@ -859,6 +863,8 @@ private fun MainTabContent(
                 playlists = playlists,
                 epgByTvgId = epgByTvgId,
                 settings = settings,
+                httpClient = viewModel.repository.httpClient,
+                isFullScreenPlayerActive = activePlaybackNow != null,
                 selectedFilter = selectedGroupFilter,
                 searchQuery = tvSearchQuery,
                 onSelectFilter = viewModel::selectGroupFilter,

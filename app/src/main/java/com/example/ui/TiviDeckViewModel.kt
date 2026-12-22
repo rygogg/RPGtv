@@ -1125,12 +1125,25 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
                 val s = settings.value
                 val json = JSONObject().apply {
                     put("accent_preset", s.accentPreset.id)
+                    put("sharper_app_background", s.sharperAppBackground)
                     put("epg_density", s.epgDensity.id)
+                    put("tv_guide_start_mode", s.tvGuideStartMode.id)
+                    put("preview_follows_cursor", s.previewFollowsCursorInGuide)
                     put("show_channel_logos", s.showChannelLogos)
                     put("show_channel_numbers", s.showChannelNumbers)
                     put("show_catchup_badge", s.showCatchupBadge)
                     put("epg_time_offset_hours", s.epgTimeOffsetHours)
+                    put("timeshift_enabled", s.timeshiftEnabled)
+                    put("timeshift_length_minutes", s.timeshiftLengthMinutes)
+                    put("low_latency_live", s.lowLatencyLive)
                     put("buffer_size_mode", s.bufferSizeMode.id)
+                    put("auto_frame_rate_mode", s.autoFrameRateMode.id)
+                    put("audio_output_mode", s.audioOutputMode.id)
+                    put("subtitle_preference_mode", s.subtitlePreferenceMode.id)
+                    put("subtitle_size_preset", s.subtitleSize.id)
+                    put("trailer_autoplay_mode", s.trailerAutoplayMode.id)
+                    put("ok_guide_fullscreen", s.okInTvGuideOpensFullScreen)
+                    put("ok_channels_fullscreen", s.okInTvChannelsOpensFullScreen)
                     put("aspect_ratio_mode", s.aspectRatioMode.id)
                     put("custom_user_agent", s.customUserAgent)
                     put("udp_proxy_address", s.udpProxyAddress)
@@ -1155,12 +1168,25 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
                 if (!backupFile.exists()) error("No backup file found yet")
                 val json = JSONObject(backupFile.readText())
                 json.optString("accent_preset").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("accent_preset", it) }
+                if (json.has("sharper_app_background")) settingsStore.updateBoolean("sharper_app_background", json.optBoolean("sharper_app_background", true))
                 json.optString("epg_density").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("epg_density", it) }
+                json.optString("tv_guide_start_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("tv_guide_start_mode", it) }
+                if (json.has("preview_follows_cursor")) settingsStore.updateBoolean("preview_follows_cursor", json.optBoolean("preview_follows_cursor", true))
                 if (json.has("show_channel_logos")) settingsStore.updateBoolean("show_channel_logos", json.optBoolean("show_channel_logos", true))
                 if (json.has("show_channel_numbers")) settingsStore.updateBoolean("show_channel_numbers", json.optBoolean("show_channel_numbers", true))
                 if (json.has("show_catchup_badge")) settingsStore.updateBoolean("show_catchup_badge", json.optBoolean("show_catchup_badge", true))
                 if (json.has("epg_time_offset_hours")) settingsStore.updateInt("epg_time_offset_hours", json.optInt("epg_time_offset_hours", 0))
+                if (json.has("timeshift_enabled")) settingsStore.updateBoolean("timeshift_enabled", json.optBoolean("timeshift_enabled", false))
+                if (json.has("timeshift_length_minutes")) settingsStore.updateInt("timeshift_length_minutes", json.optInt("timeshift_length_minutes", 30))
+                if (json.has("low_latency_live")) settingsStore.updateBoolean("low_latency_live", json.optBoolean("low_latency_live", false))
                 json.optString("buffer_size_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("buffer_size_mode", it) }
+                json.optString("auto_frame_rate_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("auto_frame_rate_mode", it) }
+                json.optString("audio_output_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("audio_output_mode", it) }
+                json.optString("subtitle_preference_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("subtitle_preference_mode", it) }
+                json.optString("subtitle_size_preset").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("subtitle_size_preset", it) }
+                json.optString("trailer_autoplay_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("trailer_autoplay_mode", it) }
+                if (json.has("ok_guide_fullscreen")) settingsStore.updateBoolean("ok_guide_fullscreen", json.optBoolean("ok_guide_fullscreen", true))
+                if (json.has("ok_channels_fullscreen")) settingsStore.updateBoolean("ok_channels_fullscreen", json.optBoolean("ok_channels_fullscreen", true))
                 json.optString("aspect_ratio_mode").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("aspect_ratio_mode", it) }
                 json.optString("custom_user_agent").takeIf { it.isNotBlank() }?.let { settingsStore.updateString("custom_user_agent", it) }
                 if (json.has("udp_proxy_address")) settingsStore.updateString("udp_proxy_address", json.optString("udp_proxy_address"))

@@ -127,6 +127,18 @@ fun RemoteControlSettingsPane(
 
     TiviSettingsGroupCard(title = "TV Guide & Navigation Remote") {
         TiviSettingsToggleRow(
+            title = "OK in TV Guide opens full screen",
+            subtitle = "On, OK on a channel in TV Guide opens it full screen; off, the first OK plays it in the preview.",
+            checked = settings.okInTvGuideOpensFullScreen,
+            onCheckedChange = { callbacks.onUpdateBoolean("ok_guide_fullscreen", it) }
+        )
+        TiviSettingsToggleRow(
+            title = "OK in TV Channels Opens Full-Screen",
+            subtitle = "On, OK on a channel in TV Channels opens it full screen; off, the first OK plays it behind the list.",
+            checked = settings.okInTvChannelsOpensFullScreen,
+            onCheckedChange = { callbacks.onUpdateBoolean("ok_channels_fullscreen", it) }
+        )
+        TiviSettingsToggleRow(
             title = "Back returns focus to Sidebar",
             subtitle = "Pressing Back inside any section jumps straight to the left menu",
             checked = settings.tvBackToSidebar,

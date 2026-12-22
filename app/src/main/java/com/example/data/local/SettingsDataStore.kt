@@ -62,6 +62,71 @@ enum class DecoderMode(val id: String, val label: String) {
     }
 }
 
+enum class AutoFrameRateMode(val id: String, val label: String) {
+    OFF("off", "Off"),
+    FILMS_AND_SERIES("films_series", "Films and Series"),
+    FILMS_SERIES_LIVE("films_series_live", "Films, Series and Live TV");
+
+    companion object {
+        fun fromId(id: String): AutoFrameRateMode = entries.find { it.id == id } ?: OFF
+    }
+}
+
+enum class AudioOutputMode(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    STEREO("stereo", "Stereo"),
+    SURROUND("surround", "Surround");
+
+    companion object {
+        fun fromId(id: String): AudioOutputMode = entries.find { it.id == id } ?: AUTO
+    }
+}
+
+enum class SubtitlePreferenceMode(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    FOREIGN_AUDIO("foreign_audio", "Foreign Audio"),
+    FORCED_ONLY("forced_only", "Forced Only"),
+    ON_DEMAND("on_demand", "On Demand"),
+    OFF("off", "Off");
+
+    companion object {
+        fun fromId(id: String): SubtitlePreferenceMode = entries.find { it.id == id } ?: AUTO
+    }
+}
+
+enum class SubtitleSizePreset(val id: String, val label: String, val fraction: Float) {
+    SMALLEST("smallest", "Smallest", 0.036f),
+    VERY_SMALL("very_small", "Very Small", 0.043f),
+    SMALL("small", "Small", 0.048f),
+    NORMAL("normal", "Normal", 0.0533f),
+    LARGE("large", "Large", 0.062f),
+    LARGER("larger", "Larger", 0.072f),
+    HUGE("huge", "Huge", 0.085f);
+
+    companion object {
+        fun fromId(id: String): SubtitleSizePreset = entries.find { it.id == id } ?: NORMAL
+    }
+}
+
+enum class TrailerAutoplayMode(val id: String, val label: String) {
+    OFF("off", "Off"),
+    MUTED("muted", "Muted"),
+    WITH_SOUND("with_sound", "With Sound");
+
+    companion object {
+        fun fromId(id: String): TrailerAutoplayMode = entries.find { it.id == id } ?: OFF
+    }
+}
+
+enum class TvGuideStartMode(val id: String, val label: String) {
+    NOW("now", "Now"),
+    EARLIER_PROGRAMS("earlier_programs", "Earlier Programs");
+
+    companion object {
+        fun fromId(id: String): TvGuideStartMode = entries.find { it.id == id } ?: NOW
+    }
+}
+
 enum class UiFontScale(val id: String, val label: String, val multiplier: Float) {
     SMALL("small", "Small", 0.9f),
     NORMAL("normal", "Normal", 1.0f),
@@ -138,12 +203,15 @@ data class AppSettings(
     val epgTimeOffsetHours: Int = 0,
     // Appearance
     val accentPreset: AccentPreset = AccentPreset.CYAN,
+    val sharperAppBackground: Boolean = true,
     val epgDensity: EpgDensity = EpgDensity.STANDARD,
+    val tvGuideStartMode: TvGuideStartMode = TvGuideStartMode.NOW,
+    val tvGuidePreviewMode: TvGuidePreviewMode = TvGuidePreviewMode.MINI,
+    val previewFollowsCursorInGuide: Boolean = true,
     val showChannelLogos: Boolean = true,
     val showChannelNumbers: Boolean = true,
     val showCatchupBadge: Boolean = true,
     val twoLineProgramTitles: Boolean = false,
-    val tvGuidePreviewMode: TvGuidePreviewMode = TvGuidePreviewMode.MINI,
     val stayOnTvGuideOnSwitch: Boolean = false,
     val osdTimeoutSeconds: Int = 6,
     val showPlayerClock: Boolean = true,
@@ -151,12 +219,19 @@ data class AppSettings(
     val uiFontScale: UiFontScale = UiFontScale.NORMAL,
     val groupSortOrder: GroupSortOrder = GroupSortOrder.NAME_ASC,
     val channelSortOrder: ChannelSortOrder = ChannelSortOrder.NUMBER,
-    // Playback
+    // Playback (including IPTV Deck live, audio, subtitles, AFR & trailer controls)
+    val timeshiftEnabled: Boolean = false,
+    val timeshiftLengthMinutes: Int = 30,
+    val lowLatencyLive: Boolean = false,
     val bufferSizeMode: BufferSizeMode = BufferSizeMode.NORMAL,
     val videoDecoderMode: DecoderMode = DecoderMode.HARDWARE,
     val audioDecoderMode: DecoderMode = DecoderMode.HARDWARE,
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.AUTO,
     val audioPassthrough: Boolean = false,
-    val autoFrameRate: Boolean = false,
+    val autoFrameRateMode: AutoFrameRateMode = AutoFrameRateMode.OFF,
+    val subtitlePreferenceMode: SubtitlePreferenceMode = SubtitlePreferenceMode.AUTO,
+    val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.NORMAL,
+    val trailerAutoplayMode: TrailerAutoplayMode = TrailerAutoplayMode.OFF,
     val tunnelledPlayback: Boolean = false,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
     val autoReconnectOnError: Boolean = true,
@@ -165,6 +240,8 @@ data class AppSettings(
     val sportsModePopups: Boolean = true,
     val extraBufferMinutes: Int = 30,
     // Remote Control
+    val okInTvGuideOpensFullScreen: Boolean = true,
+    val okInTvChannelsOpensFullScreen: Boolean = true,
     val remoteUpAction: RemoteButtonAction = RemoteButtonAction.NEXT_CHANNEL,
     val remoteDownAction: RemoteButtonAction = RemoteButtonAction.PREV_CHANNEL,
     val remoteLeftAction: RemoteButtonAction = RemoteButtonAction.SEEK_BACKWARD,
@@ -204,12 +281,15 @@ class SettingsDataStore(private val context: Context) {
         val EPG_OFFSET = intPreferencesKey("epg_time_offset_hours")
 
         val ACCENT = stringPreferencesKey("accent_preset")
+        val SHARPER_APP_BG = booleanPreferencesKey("sharper_app_background")
         val EPG_DENSITY = stringPreferencesKey("epg_density")
+        val TV_GUIDE_START_MODE = stringPreferencesKey("tv_guide_start_mode")
+        val PREVIEW_MODE = stringPreferencesKey("tv_guide_preview_mode")
+        val PREVIEW_FOLLOWS_CURSOR = booleanPreferencesKey("preview_follows_cursor")
         val SHOW_LOGOS = booleanPreferencesKey("show_channel_logos")
         val SHOW_NUMBERS = booleanPreferencesKey("show_channel_numbers")
         val SHOW_CATCHUP = booleanPreferencesKey("show_catchup_badge")
         val TWO_LINE_TITLES = booleanPreferencesKey("two_line_program_titles")
-        val PREVIEW_MODE = stringPreferencesKey("tv_guide_preview_mode")
         val STAY_ON_GUIDE = booleanPreferencesKey("stay_on_tv_guide")
         val OSD_TIMEOUT = intPreferencesKey("osd_timeout_seconds")
         val SHOW_PLAYER_CLOCK = booleanPreferencesKey("show_player_clock")
@@ -218,11 +298,18 @@ class SettingsDataStore(private val context: Context) {
         val GROUP_SORT = stringPreferencesKey("group_sort_order")
         val CHANNEL_SORT = stringPreferencesKey("channel_sort_order")
 
+        val TIMESHIFT_ENABLED = booleanPreferencesKey("timeshift_enabled")
+        val TIMESHIFT_LENGTH_MIN = intPreferencesKey("timeshift_length_minutes")
+        val LOW_LATENCY_LIVE = booleanPreferencesKey("low_latency_live")
         val BUFFER_SIZE = stringPreferencesKey("buffer_size_mode")
         val VIDEO_DECODER = stringPreferencesKey("video_decoder_mode")
         val AUDIO_DECODER = stringPreferencesKey("audio_decoder_mode")
+        val AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
         val AUDIO_PASSTHROUGH = booleanPreferencesKey("audio_passthrough")
-        val AUTO_FRAME_RATE = booleanPreferencesKey("auto_frame_rate")
+        val AUTO_FRAME_RATE_MODE = stringPreferencesKey("auto_frame_rate_mode")
+        val SUBTITLE_PREF_MODE = stringPreferencesKey("subtitle_preference_mode")
+        val SUBTITLE_SIZE = stringPreferencesKey("subtitle_size_preset")
+        val TRAILER_AUTOPLAY = stringPreferencesKey("trailer_autoplay_mode")
         val TUNNELLED_PLAYBACK = booleanPreferencesKey("tunnelled_playback")
         val ASPECT_RATIO = stringPreferencesKey("aspect_ratio_mode")
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect_error")
@@ -231,6 +318,8 @@ class SettingsDataStore(private val context: Context) {
         val SPORTS_POPUPS = booleanPreferencesKey("sports_mode_popups")
         val EXTRA_BUFFER = intPreferencesKey("extra_buffer_minutes")
 
+        val OK_GUIDE_FULLSCREEN = booleanPreferencesKey("ok_guide_fullscreen")
+        val OK_CHANNELS_FULLSCREEN = booleanPreferencesKey("ok_channels_fullscreen")
         val REMOTE_UP = stringPreferencesKey("remote_up_action")
         val REMOTE_DOWN = stringPreferencesKey("remote_down_action")
         val REMOTE_LEFT = stringPreferencesKey("remote_left_action")
@@ -267,12 +356,15 @@ class SettingsDataStore(private val context: Context) {
             updateEpgOnPlaylistChange = prefs[Keys.UPDATE_EPG_ON_CHANGE] ?: true,
             epgTimeOffsetHours = prefs[Keys.EPG_OFFSET] ?: 0,
             accentPreset = AccentPreset.fromId(prefs[Keys.ACCENT] ?: AccentPreset.CYAN.id),
+            sharperAppBackground = prefs[Keys.SHARPER_APP_BG] ?: true,
             epgDensity = EpgDensity.fromId(prefs[Keys.EPG_DENSITY] ?: EpgDensity.STANDARD.id),
+            tvGuideStartMode = TvGuideStartMode.fromId(prefs[Keys.TV_GUIDE_START_MODE] ?: TvGuideStartMode.NOW.id),
+            tvGuidePreviewMode = TvGuidePreviewMode.fromId(prefs[Keys.PREVIEW_MODE] ?: TvGuidePreviewMode.MINI.id),
+            previewFollowsCursorInGuide = prefs[Keys.PREVIEW_FOLLOWS_CURSOR] ?: true,
             showChannelLogos = prefs[Keys.SHOW_LOGOS] ?: true,
             showChannelNumbers = prefs[Keys.SHOW_NUMBERS] ?: true,
             showCatchupBadge = prefs[Keys.SHOW_CATCHUP] ?: true,
             twoLineProgramTitles = prefs[Keys.TWO_LINE_TITLES] ?: false,
-            tvGuidePreviewMode = TvGuidePreviewMode.fromId(prefs[Keys.PREVIEW_MODE] ?: TvGuidePreviewMode.MINI.id),
             stayOnTvGuideOnSwitch = prefs[Keys.STAY_ON_GUIDE] ?: false,
             osdTimeoutSeconds = prefs[Keys.OSD_TIMEOUT] ?: 6,
             showPlayerClock = prefs[Keys.SHOW_PLAYER_CLOCK] ?: true,
@@ -280,11 +372,18 @@ class SettingsDataStore(private val context: Context) {
             uiFontScale = UiFontScale.fromId(prefs[Keys.FONT_SCALE] ?: UiFontScale.NORMAL.id),
             groupSortOrder = GroupSortOrder.fromId(prefs[Keys.GROUP_SORT] ?: GroupSortOrder.NAME_ASC.id),
             channelSortOrder = ChannelSortOrder.fromId(prefs[Keys.CHANNEL_SORT] ?: ChannelSortOrder.NUMBER.id),
+            timeshiftEnabled = prefs[Keys.TIMESHIFT_ENABLED] ?: false,
+            timeshiftLengthMinutes = prefs[Keys.TIMESHIFT_LENGTH_MIN] ?: 30,
+            lowLatencyLive = prefs[Keys.LOW_LATENCY_LIVE] ?: false,
             bufferSizeMode = BufferSizeMode.fromId(prefs[Keys.BUFFER_SIZE] ?: BufferSizeMode.NORMAL.id),
             videoDecoderMode = DecoderMode.fromId(prefs[Keys.VIDEO_DECODER] ?: DecoderMode.HARDWARE.id),
             audioDecoderMode = DecoderMode.fromId(prefs[Keys.AUDIO_DECODER] ?: DecoderMode.HARDWARE.id),
+            audioOutputMode = AudioOutputMode.fromId(prefs[Keys.AUDIO_OUTPUT_MODE] ?: AudioOutputMode.AUTO.id),
             audioPassthrough = prefs[Keys.AUDIO_PASSTHROUGH] ?: false,
-            autoFrameRate = prefs[Keys.AUTO_FRAME_RATE] ?: false,
+            autoFrameRateMode = AutoFrameRateMode.fromId(prefs[Keys.AUTO_FRAME_RATE_MODE] ?: AutoFrameRateMode.OFF.id),
+            subtitlePreferenceMode = SubtitlePreferenceMode.fromId(prefs[Keys.SUBTITLE_PREF_MODE] ?: SubtitlePreferenceMode.AUTO.id),
+            subtitleSize = SubtitleSizePreset.fromId(prefs[Keys.SUBTITLE_SIZE] ?: SubtitleSizePreset.NORMAL.id),
+            trailerAutoplayMode = TrailerAutoplayMode.fromId(prefs[Keys.TRAILER_AUTOPLAY] ?: TrailerAutoplayMode.OFF.id),
             tunnelledPlayback = prefs[Keys.TUNNELLED_PLAYBACK] ?: false,
             aspectRatioMode = AspectRatioMode.fromId(prefs[Keys.ASPECT_RATIO] ?: AspectRatioMode.FIT.id),
             autoReconnectOnError = prefs[Keys.AUTO_RECONNECT] ?: true,
@@ -292,6 +391,8 @@ class SettingsDataStore(private val context: Context) {
             hideScores = prefs[Keys.HIDE_SCORES] ?: false,
             sportsModePopups = prefs[Keys.SPORTS_POPUPS] ?: true,
             extraBufferMinutes = prefs[Keys.EXTRA_BUFFER] ?: 30,
+            okInTvGuideOpensFullScreen = prefs[Keys.OK_GUIDE_FULLSCREEN] ?: true,
+            okInTvChannelsOpensFullScreen = prefs[Keys.OK_CHANNELS_FULLSCREEN] ?: true,
             remoteUpAction = RemoteButtonAction.fromId(prefs[Keys.REMOTE_UP].orEmpty(), RemoteButtonAction.NEXT_CHANNEL),
             remoteDownAction = RemoteButtonAction.fromId(prefs[Keys.REMOTE_DOWN].orEmpty(), RemoteButtonAction.PREV_CHANNEL),
             remoteLeftAction = RemoteButtonAction.fromId(prefs[Keys.REMOTE_LEFT].orEmpty(), RemoteButtonAction.SEEK_BACKWARD),
@@ -320,6 +421,8 @@ class SettingsDataStore(private val context: Context) {
             "sync_vod_enabled" -> Keys.SYNC_VOD_ENABLED
             "update_epg_start" -> Keys.UPDATE_EPG_START
             "update_epg_on_change" -> Keys.UPDATE_EPG_ON_CHANGE
+            "sharper_app_background" -> Keys.SHARPER_APP_BG
+            "preview_follows_cursor" -> Keys.PREVIEW_FOLLOWS_CURSOR
             "show_channel_logos" -> Keys.SHOW_LOGOS
             "show_channel_numbers" -> Keys.SHOW_NUMBERS
             "show_catchup_badge" -> Keys.SHOW_CATCHUP
@@ -327,12 +430,15 @@ class SettingsDataStore(private val context: Context) {
             "stay_on_tv_guide" -> Keys.STAY_ON_GUIDE
             "show_player_clock" -> Keys.SHOW_PLAYER_CLOCK
             "transparent_osd" -> Keys.TRANSPARENT_OSD
+            "timeshift_enabled" -> Keys.TIMESHIFT_ENABLED
+            "low_latency_live" -> Keys.LOW_LATENCY_LIVE
             "audio_passthrough" -> Keys.AUDIO_PASSTHROUGH
-            "auto_frame_rate" -> Keys.AUTO_FRAME_RATE
             "tunnelled_playback" -> Keys.TUNNELLED_PLAYBACK
             "auto_reconnect_error" -> Keys.AUTO_RECONNECT
             "hide_scores" -> Keys.HIDE_SCORES
             "sports_mode_popups" -> Keys.SPORTS_POPUPS
+            "ok_guide_fullscreen" -> Keys.OK_GUIDE_FULLSCREEN
+            "ok_channels_fullscreen" -> Keys.OK_CHANNELS_FULLSCREEN
             "tv_back_sidebar" -> Keys.TV_BACK_SIDEBAR
             "ch_buttons_page_scroll" -> Keys.CH_BUTTONS_PAGE
             "parental_enabled" -> Keys.PARENTAL_ENABLED
@@ -352,6 +458,7 @@ class SettingsDataStore(private val context: Context) {
             "epg_interval_hours" -> Keys.EPG_INTERVAL_HOURS
             "epg_time_offset_hours" -> Keys.EPG_OFFSET
             "osd_timeout_seconds" -> Keys.OSD_TIMEOUT
+            "timeshift_length_minutes" -> Keys.TIMESHIFT_LENGTH_MIN
             "vod_seek_step_seconds" -> Keys.VOD_SEEK_STEP
             "extra_buffer_minutes" -> Keys.EXTRA_BUFFER
             "recent_channels_limit" -> Keys.RECENT_LIMIT
@@ -366,6 +473,7 @@ class SettingsDataStore(private val context: Context) {
             "udp_proxy_address" -> Keys.UDP_PROXY
             "accent_preset" -> Keys.ACCENT
             "epg_density" -> Keys.EPG_DENSITY
+            "tv_guide_start_mode" -> Keys.TV_GUIDE_START_MODE
             "tv_guide_preview_mode" -> Keys.PREVIEW_MODE
             "ui_font_scale" -> Keys.FONT_SCALE
             "group_sort_order" -> Keys.GROUP_SORT
@@ -373,6 +481,11 @@ class SettingsDataStore(private val context: Context) {
             "buffer_size_mode" -> Keys.BUFFER_SIZE
             "video_decoder_mode" -> Keys.VIDEO_DECODER
             "audio_decoder_mode" -> Keys.AUDIO_DECODER
+            "audio_output_mode" -> Keys.AUDIO_OUTPUT_MODE
+            "auto_frame_rate_mode" -> Keys.AUTO_FRAME_RATE_MODE
+            "subtitle_preference_mode" -> Keys.SUBTITLE_PREF_MODE
+            "subtitle_size_preset" -> Keys.SUBTITLE_SIZE
+            "trailer_autoplay_mode" -> Keys.TRAILER_AUTOPLAY
             "aspect_ratio_mode" -> Keys.ASPECT_RATIO
             "remote_up_action" -> Keys.REMOTE_UP
             "remote_down_action" -> Keys.REMOTE_DOWN

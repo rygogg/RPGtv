@@ -81,6 +81,7 @@ fun DiscoverHubScreen(
     onOpenCatalogsTab: () -> Unit,
     onSyncAllPlaylists: () -> Unit,
     onOpenPlaylists: () -> Unit,
+    sharperAppBackground: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val hasUserPlaylists = remember(playlists) {
@@ -159,7 +160,8 @@ fun DiscoverHubScreen(
                     badgeLabel = "FEATURED MOVIE",
                     rating = heroMovie.rating,
                     onPlay = { onPlayMovie(heroMovie) },
-                    onDetails = { onOpenMovie(heroMovie) }
+                    onDetails = { onOpenMovie(heroMovie) },
+                    sharperAppBackground = sharperAppBackground
                 )
             }
         } else if (heroSeries != null) {
@@ -178,7 +180,8 @@ fun DiscoverHubScreen(
                     badgeLabel = "FEATURED SERIES",
                     rating = heroSeries.rating,
                     onPlay = { onOpenSeries(heroSeries) },
-                    onDetails = { onOpenSeries(heroSeries) }
+                    onDetails = { onOpenSeries(heroSeries) },
+                    sharperAppBackground = sharperAppBackground
                 )
             }
         } else {

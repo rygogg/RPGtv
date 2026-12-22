@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.ClosedCaptionDisabled
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsScore
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
@@ -78,21 +81,28 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.local.AppSettings
 import com.example.data.local.AspectRatioMode
+import com.example.data.local.AudioOutputMode
+import com.example.data.local.AutoFrameRateMode
 import com.example.data.local.ChannelEntity
 import com.example.data.local.RemoteButtonAction
+import com.example.data.local.SubtitlePreferenceMode
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LiveScoreAlert
 import com.example.data.sports.MatchCentreDetail
@@ -146,27 +156,146 @@ fun VideoPlayerOverlay(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
+    val isLiveStream = !session.isVod && !session.isCatchup
+    val timeshiftActive = isLiveStream && settings.timeshiftEnabled
+    val lowLatencyActive = isLiveStream && settings.lowLatencyLive && !settings.timeshiftEnabled
     var currentPosMs by remember { mutableLongStateOf(session.resumePositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
+    var bufferedPosMs by remember { mutableLongStateOf(0L) }
+    var liveOffsetMs by remember { mutableLongStateOf(0L) }
     var clockText by remember { mutableStateOf("") }
+    var activeAudioIsForeign by remember(session.streamUrl) { mutableStateOf(false) }
+    var subtitlesOnDemandEnabled by remember(session.streamUrl, settings.subtitlePreferenceMode) {
+        mutableStateOf(
+            settings.subtitlePreferenceMode == SubtitlePreferenceMode.AUTO ||
+                settings.subtitlePreferenceMode == SubtitlePreferenceMode.FORCED_ONLY
+        )
+    }
     val clockFmt = remember { SimpleDateFormat("h:mm a", Locale.US) }
 
-    val exoPlayer = remember(context, settings.bufferSizeMode, settings.customUserAgent) {
+    val exoPlayer = remember(
+        context,
+        settings.bufferSizeMode,
+        settings.customUserAgent,
+        settings.timeshiftEnabled,
+        settings.timeshiftLengthMinutes,
+        settings.lowLatencyLive,
+        isLiveStream
+    ) {
         val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
             .setUserAgent(settings.customUserAgent)
         val buf = settings.bufferSizeMode
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
+        val loadControlBuilder = DefaultLoadControl.Builder()
+        if (lowLatencyActive) {
+            loadControlBuilder.setBufferDurationsMs(
+                1_500,
+                6_000,
+                600,
+                1_200
+            )
+        } else {
+            loadControlBuilder.setBufferDurationsMs(
                 buf.minBufferMs,
                 buf.maxBufferMs,
                 buf.playbackBufferMs,
                 buf.playbackBufferMs
             )
-            .build()
+        }
+        if (timeshiftActive) {
+            val backBufferMs = (settings.timeshiftLengthMinutes.coerceIn(15, 180) * 60_000)
+            loadControlBuilder
+                .setBackBuffer(backBufferMs, true)
+                .setPrioritizeTimeOverSizeThresholds(false)
+        }
         ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
+            .setLoadControl(loadControlBuilder.build())
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
+    }
+
+    // Apply Auto Frame Rate (AFR) strategy according to IPTV Deck setting
+    LaunchedEffect(exoPlayer, settings.autoFrameRateMode, session.isVod) {
+        val strategy = when (settings.autoFrameRateMode) {
+            AutoFrameRateMode.OFF -> C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            AutoFrameRateMode.FILMS_AND_SERIES -> {
+                if (session.isVod) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            }
+            AutoFrameRateMode.FILMS_SERIES_LIVE -> C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+        }
+        exoPlayer.videoChangeFrameRateStrategy = strategy
+    }
+
+    // Apply Stereo / Surround Audio & Subtitle Preference Mode dynamically
+    LaunchedEffect(
+        exoPlayer,
+        settings.audioOutputMode,
+        settings.subtitlePreferenceMode,
+        subtitlesOnDemandEnabled,
+        activeAudioIsForeign
+    ) {
+        val systemLang = Locale.getDefault().language.ifBlank { "en" }
+        val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+        when (settings.audioOutputMode) {
+            AudioOutputMode.STEREO -> {
+                paramsBuilder
+                    .setMaxAudioChannelCount(2)
+                    .setPreferredAudioMimeTypes(MimeTypes.AUDIO_AAC)
+            }
+            AudioOutputMode.SURROUND -> {
+                paramsBuilder
+                    .setMaxAudioChannelCount(8)
+                    .setPreferredAudioMimeTypes(
+                        MimeTypes.AUDIO_E_AC3_JOC,
+                        MimeTypes.AUDIO_E_AC3,
+                        MimeTypes.AUDIO_AC3,
+                        MimeTypes.AUDIO_DTS_HD,
+                        MimeTypes.AUDIO_DTS,
+                        MimeTypes.AUDIO_TRUEHD
+                    )
+            }
+            AudioOutputMode.AUTO -> {
+                paramsBuilder
+                    .setMaxAudioChannelCount(Int.MAX_VALUE)
+                    .setPreferredAudioMimeTypes()
+            }
+        }
+
+        when (settings.subtitlePreferenceMode) {
+            SubtitlePreferenceMode.AUTO -> {
+                paramsBuilder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesOnDemandEnabled)
+                    .setPreferredTextLanguage(systemLang)
+                    .setPreferredTextRoleFlags(0)
+                    .setSelectUndeterminedTextLanguage(true)
+            }
+            SubtitlePreferenceMode.FOREIGN_AUDIO -> {
+                val enableForForeign = activeAudioIsForeign || subtitlesOnDemandEnabled
+                paramsBuilder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enableForForeign)
+                    .setPreferredTextLanguage(systemLang)
+                    .setPreferredTextRoleFlags(0)
+            }
+            SubtitlePreferenceMode.FORCED_ONLY -> {
+                paramsBuilder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesOnDemandEnabled)
+                    .setPreferredTextLanguage(systemLang)
+                    .setPreferredTextRoleFlags(0)
+                    .setSelectUndeterminedTextLanguage(false)
+                    .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_AUTOSELECT)
+            }
+            SubtitlePreferenceMode.ON_DEMAND -> {
+                paramsBuilder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesOnDemandEnabled)
+                    .setPreferredTextLanguage(systemLang)
+                    .setPreferredTextRoleFlags(0)
+            }
+            SubtitlePreferenceMode.OFF -> {
+                paramsBuilder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesOnDemandEnabled)
+            }
+        }
+        exoPlayer.trackSelectionParameters = paramsBuilder.build()
     }
 
     val seekStepMs = (settings.vodSeekStepSeconds.coerceIn(5, 120) * 1000L)
@@ -221,10 +350,21 @@ fun VideoPlayerOverlay(
         }
     }
 
-    LaunchedEffect(session.streamUrl, session.resumePositionMs) {
+    LaunchedEffect(exoPlayer, session.streamUrl, session.resumePositionMs, lowLatencyActive) {
         playbackError = null
         isBuffering = true
-        exoPlayer.setMediaItem(MediaItem.fromUri(session.streamUrl))
+        val mediaItemBuilder = MediaItem.Builder().setUri(session.streamUrl)
+        if (lowLatencyActive) {
+            mediaItemBuilder.setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(1_500L)
+                    .setMinOffsetMs(500L)
+                    .setMaxOffsetMs(4_000L)
+                    .setMaxPlaybackSpeed(1.04f)
+                    .build()
+            )
+        }
+        exoPlayer.setMediaItem(mediaItemBuilder.build())
         exoPlayer.prepare()
         if (session.resumePositionMs > 5_000L) {
             exoPlayer.seekTo(session.resumePositionMs)
@@ -232,11 +372,17 @@ fun VideoPlayerOverlay(
         exoPlayer.playWhenReady = true
     }
 
-    // Track elapsed position, duration & live player clock
+    // Track elapsed position, duration, timeshift behind-live offset & live player clock
     LaunchedEffect(exoPlayer, session.streamUrl) {
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             totalDurationMs = exoPlayer.duration.coerceAtLeast(0L)
+            bufferedPosMs = exoPlayer.bufferedPosition.coerceAtLeast(currentPosMs)
+            liveOffsetMs = if (exoPlayer.isCurrentMediaItemLive) {
+                (bufferedPosMs - currentPosMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
             clockText = clockFmt.format(Date())
             delay(1000L)
         }
@@ -264,6 +410,27 @@ fun VideoPlayerOverlay(
                 if (!playing) {
                     onTraktPause(currentProgressPct())
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val sysLang = Locale.getDefault().language.ifBlank { "en" }
+                var detectedForeign = false
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSelected(i)) {
+                                val lang = group.getTrackFormat(i).language
+                                if (!lang.isNullOrBlank() &&
+                                    !lang.equals("und", ignoreCase = true) &&
+                                    !lang.startsWith(sysLang, ignoreCase = true)
+                                ) {
+                                    detectedForeign = true
+                                }
+                            }
+                        }
+                    }
+                }
+                activeAudioIsForeign = detectedForeign
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -339,18 +506,34 @@ fun VideoPlayerOverlay(
     ) {
         val isWide = maxWidth >= 700.dp
 
-        // Media3 Surface View
+        // Media3 Surface View with IPTV Deck Subtitle Size & Clean Styling
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
                     player = exoPlayer
                     this.resizeMode = resizeMode
+                    subtitleView?.apply {
+                        setApplyEmbeddedStyles(false)
+                        setApplyEmbeddedFontSizes(false)
+                        setFractionalTextSize(settings.subtitleSize.fraction)
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                android.graphics.Color.argb(175, 0, 0, 0),
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
+                    }
                 }
             },
             update = { view ->
                 view.player = exoPlayer
                 view.resizeMode = resizeMode
+                view.subtitleView?.setFractionalTextSize(settings.subtitleSize.fraction)
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -517,6 +700,33 @@ fun VideoPlayerOverlay(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             QualityPill(tag = session.channel.qualityTag)
+                            if (lowLatencyActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = StadiumEmerald.copy(alpha = 0.22f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Speed, contentDescription = null, tint = StadiumEmerald, modifier = Modifier.size(11.dp))
+                                        Text("LOW LATENCY", style = MaterialTheme.typography.labelSmall, color = StadiumEmerald)
+                                    }
+                                }
+                            } else if (timeshiftActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "TIMESHIFT ${settings.timeshiftLengthMinutes}M",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = session.programSubtitle.ifBlank { session.channel.name },
@@ -691,6 +901,67 @@ fun VideoPlayerOverlay(
                                 )
                             }
                         }
+                    } else if (timeshiftActive) {
+                        val timeshiftEndMs = maxOf(bufferedPosMs, totalDurationMs, currentPosMs, 1_000L)
+                        val maxWindowMs = settings.timeshiftLengthMinutes * 60_000L
+                        val timeshiftStartMs = (timeshiftEndMs - maxWindowMs).coerceAtLeast(0L)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Slider(
+                                value = currentPosMs.toFloat().coerceIn(timeshiftStartMs.toFloat(), timeshiftEndMs.toFloat()),
+                                onValueChange = { target ->
+                                    val targetLong = target.toLong()
+                                    currentPosMs = targetLong
+                                    exoPlayer.seekTo(targetLong)
+                                },
+                                valueRange = timeshiftStartMs.toFloat()..timeshiftEndMs.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_timeshift_seekbar")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (liveOffsetMs > 4_000L) {
+                                        "TIMESHIFT • -${formatVodDurationMs(liveOffsetMs)} behind LIVE"
+                                    } else {
+                                        "TIMESHIFT ACTIVE • ${settings.timeshiftLengthMinutes}m window ready"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (liveOffsetMs > 4_000L) TrophyAmber else StadiumEmerald
+                                )
+                                if (liveOffsetMs > 4_000L) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = LiveCrimson,
+                                        modifier = Modifier
+                                            .tvFocusRing(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                exoPlayer.seekToDefaultPosition()
+                                                exoPlayer.play()
+                                            }
+                                            .testTag("player_jump_live_btn")
+                                    ) {
+                                        Text(
+                                            text = "JUMP TO LIVE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Transport & Channel/Episode Zapping Row
@@ -756,6 +1027,20 @@ fun VideoPlayerOverlay(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { subtitlesOnDemandEnabled = !subtitlesOnDemandEnabled },
+                                modifier = Modifier
+                                    .tvFocusRing(CircleShape)
+                                    .testTag("player_subtitles_toggle_btn")
+                            ) {
+                                val ccActive = subtitlesOnDemandEnabled ||
+                                    (settings.subtitlePreferenceMode == SubtitlePreferenceMode.FOREIGN_AUDIO && activeAudioIsForeign)
+                                Icon(
+                                    imageVector = if (ccActive) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionDisabled,
+                                    contentDescription = "Toggle Subtitles (${settings.subtitlePreferenceMode.label})",
+                                    tint = if (ccActive) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f)
+                                )
+                            }
                             IconButton(
                                 onClick = {
                                     val modes = AspectRatioMode.entries
