@@ -183,6 +183,99 @@ enum class RemoteButtonAction(val id: String, val label: String) {
     }
 }
 
+enum class TeamColoursMode(val id: String, val label: String) {
+    OFF("off", "Off"),
+    SUBTLE("subtle", "Subtle"),
+    FULL("full", "Full");
+
+    companion object {
+        fun fromId(id: String): TeamColoursMode = entries.find { it.id == id } ?: FULL
+    }
+}
+
+enum class HomeTeamOrder(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    FIRST("first", "First"),
+    SECOND("second", "Second");
+
+    companion object {
+        fun fromId(id: String): HomeTeamOrder = entries.find { it.id == id } ?: AUTO
+    }
+}
+
+enum class EventCardStyle(val id: String, val label: String) {
+    CLASSIC("classic", "Classic"),
+    BIG("big", "Big");
+
+    companion object {
+        fun fromId(id: String): EventCardStyle = entries.find { it.id == id } ?: CLASSIC
+    }
+}
+
+enum class SportsLayoutMode(val id: String, val label: String) {
+    LIST("list", "List"),
+    ROWS("rows", "Rows");
+
+    companion object {
+        fun fromId(id: String): SportsLayoutMode = entries.find { it.id == id } ?: ROWS
+    }
+}
+
+enum class StreamVersionPreference(val id: String, val label: String) {
+    BEST_PICTURE("best_picture", "Best picture"),
+    SMOOTHEST_MOTION("smoothest_motion", "Smoothest motion"),
+    SLOW_CONNECTION("slow_connection", "Slow connection");
+
+    companion object {
+        fun fromId(id: String): StreamVersionPreference = entries.find { it.id == id } ?: BEST_PICTURE
+    }
+}
+
+enum class OverlayCorner(val id: String, val label: String) {
+    TOP_LEFT("top_left", "Top left"),
+    TOP_RIGHT("top_right", "Top right"),
+    BOTTOM_LEFT("bottom_left", "Bottom left"),
+    BOTTOM_RIGHT("bottom_right", "Bottom right");
+
+    companion object {
+        fun fromId(id: String): OverlayCorner = entries.find { it.id == id } ?: TOP_LEFT
+    }
+}
+
+enum class GoalAlertPosition(val id: String, val label: String) {
+    WITH_SCORES("with_scores", "With the scores"),
+    TOP_LEFT("top_left", "Top left"),
+    TOP_RIGHT("top_right", "Top right"),
+    BOTTOM_LEFT("bottom_left", "Bottom left"),
+    BOTTOM_RIGHT("bottom_right", "Bottom right");
+
+    companion object {
+        fun fromId(id: String): GoalAlertPosition = entries.find { it.id == id } ?: WITH_SCORES
+    }
+}
+
+enum class FinalResultPosition(val id: String, val label: String) {
+    OFF("off", "Off"),
+    TOP_LEFT("top_left", "Top left"),
+    TOP_RIGHT("top_right", "Top right"),
+    BOTTOM_LEFT("bottom_left", "Bottom left"),
+    BOTTOM_RIGHT("bottom_right", "Bottom right");
+
+    companion object {
+        fun fromId(id: String): FinalResultPosition = entries.find { it.id == id } ?: TOP_RIGHT
+    }
+}
+
+enum class SportsStreamFailoverMode(val id: String, val label: String) {
+    OFF("off", "Off"),
+    ANOTHER_VERSION_FIRST("another_version", "Another version first"),
+    OTHER_CHANNELS("other_channels", "Other channels");
+
+    companion object {
+        fun fromId(id: String): SportsStreamFailoverMode = entries.find { it.id == id } ?: OFF
+    }
+}
+
 data class AppSettings(
     // General
     val autoStartOnBoot: Boolean = false,
@@ -204,6 +297,8 @@ data class AppSettings(
     // Appearance
     val accentPreset: AccentPreset = AccentPreset.CYAN,
     val sharperAppBackground: Boolean = true,
+    val showSportsOnHome: Boolean = true,
+    val pinLiveEventOnHome: Boolean = true,
     val epgDensity: EpgDensity = EpgDensity.STANDARD,
     val tvGuideStartMode: TvGuideStartMode = TvGuideStartMode.NOW,
     val tvGuidePreviewMode: TvGuidePreviewMode = TvGuidePreviewMode.MINI,
@@ -239,6 +334,32 @@ data class AppSettings(
     val hideScores: Boolean = false,
     val sportsModePopups: Boolean = true,
     val extraBufferMinutes: Int = 30,
+    // Sports (IPTV Deck Sports Hub & Player Sports Mode)
+    val hideEventClock: Boolean = false,
+    val teamColoursMode: TeamColoursMode = TeamColoursMode.FULL,
+    val homeTeamOrder: HomeTeamOrder = HomeTeamOrder.AUTO,
+    val eventCardStyle: EventCardStyle = EventCardStyle.CLASSIC,
+    val sportsLayoutMode: SportsLayoutMode = SportsLayoutMode.ROWS,
+    val hiddenSportsCsv: String = "",
+    val hiddenLeaguesCsv: String = "",
+    val myChannelsOnly: Boolean = false,
+    val channelCountriesCsv: String = "AUTO",
+    val sportsChannelGroup: String = "",
+    val preferredStreamVersion: StreamVersionPreference = StreamVersionPreference.BEST_PICTURE,
+    val includeHiddenCategoriesInSports: Boolean = false,
+    val askWhichChannelToPlay: Boolean = false,
+    val startAlertsEnabled: Boolean = true,
+    val startAlertMinutes: Int = 15,
+    val forYouRowsConfig: String = "live_now,following,starting_soon,top_matchups,college,last_results",
+    val sportsModeEnabled: Boolean = false,
+    val otherScoresInPlayer: Boolean = true,
+    val playerScoreTicker: Boolean = false,
+    val goalAlertsEnabled: Boolean = true,
+    val scorePosition: OverlayCorner = OverlayCorner.TOP_LEFT,
+    val goalAlertPosition: GoalAlertPosition = GoalAlertPosition.WITH_SCORES,
+    val finalResultsPosition: FinalResultPosition = FinalResultPosition.TOP_RIGHT,
+    val alertDurationSeconds: Int = 6,
+    val autoSwitchOnStreamStop: SportsStreamFailoverMode = SportsStreamFailoverMode.OFF,
     // Remote Control
     val okInTvGuideOpensFullScreen: Boolean = true,
     val okInTvChannelsOpensFullScreen: Boolean = true,
@@ -259,7 +380,23 @@ data class AppSettings(
     val saveWatchHistory: Boolean = true,
     val recentChannelsLimit: Int = 30,
     val downloaderCode: String = ""
-)
+) {
+    val hiddenSportsSet: Set<String>
+        get() = hiddenSportsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    val hiddenLeaguesSet: Set<String>
+        get() = hiddenLeaguesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    val forYouVisibleRowIds: List<String>
+        get() = forYouRowsConfig.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    val channelCountryCodes: List<String>
+        get() = if (channelCountriesCsv.isBlank() || channelCountriesCsv == "AUTO") {
+            listOf(java.util.Locale.getDefault().country.ifBlank { "US" }.uppercase(java.util.Locale.US))
+        } else {
+            channelCountriesCsv.split(',').map { it.trim().uppercase(java.util.Locale.US) }.filter { it.isNotEmpty() }
+        }
+}
 
 class SettingsDataStore(private val context: Context) {
     private object Keys {
@@ -282,6 +419,8 @@ class SettingsDataStore(private val context: Context) {
 
         val ACCENT = stringPreferencesKey("accent_preset")
         val SHARPER_APP_BG = booleanPreferencesKey("sharper_app_background")
+        val SHOW_SPORTS_ON_HOME = booleanPreferencesKey("show_sports_on_home")
+        val PIN_LIVE_EVENT_HOME = booleanPreferencesKey("pin_live_event_home")
         val EPG_DENSITY = stringPreferencesKey("epg_density")
         val TV_GUIDE_START_MODE = stringPreferencesKey("tv_guide_start_mode")
         val PREVIEW_MODE = stringPreferencesKey("tv_guide_preview_mode")
@@ -317,6 +456,33 @@ class SettingsDataStore(private val context: Context) {
         val HIDE_SCORES = booleanPreferencesKey("hide_scores")
         val SPORTS_POPUPS = booleanPreferencesKey("sports_mode_popups")
         val EXTRA_BUFFER = intPreferencesKey("extra_buffer_minutes")
+
+        // IPTV Deck Sports Hub & Player Sports Mode keys
+        val HIDE_EVENT_CLOCK = booleanPreferencesKey("hide_event_clock")
+        val TEAM_COLOURS_MODE = stringPreferencesKey("team_colours_mode")
+        val HOME_TEAM_ORDER = stringPreferencesKey("home_team_order")
+        val EVENT_CARD_STYLE = stringPreferencesKey("event_card_style")
+        val SPORTS_LAYOUT_MODE = stringPreferencesKey("sports_layout_mode")
+        val HIDDEN_SPORTS_CSV = stringPreferencesKey("hidden_sports_csv")
+        val HIDDEN_LEAGUES_CSV = stringPreferencesKey("hidden_leagues_csv")
+        val MY_CHANNELS_ONLY = booleanPreferencesKey("my_channels_only")
+        val CHANNEL_COUNTRIES_CSV = stringPreferencesKey("channel_countries_csv")
+        val SPORTS_CHANNEL_GROUP = stringPreferencesKey("sports_channel_group")
+        val PREFERRED_STREAM_VERSION = stringPreferencesKey("preferred_stream_version")
+        val INCLUDE_HIDDEN_CATEGORIES_SPORTS = booleanPreferencesKey("include_hidden_categories_sports")
+        val ASK_WHICH_CHANNEL_TO_PLAY = booleanPreferencesKey("ask_which_channel_to_play")
+        val START_ALERTS_ENABLED = booleanPreferencesKey("start_alerts_enabled")
+        val START_ALERT_MINUTES = intPreferencesKey("start_alert_minutes")
+        val FOR_YOU_ROWS_CONFIG = stringPreferencesKey("for_you_rows_config")
+        val SPORTS_MODE_ENABLED = booleanPreferencesKey("sports_mode_enabled")
+        val OTHER_SCORES_IN_PLAYER = booleanPreferencesKey("other_scores_in_player")
+        val PLAYER_SCORE_TICKER = booleanPreferencesKey("player_score_ticker")
+        val GOAL_ALERTS_ENABLED = booleanPreferencesKey("goal_alerts_enabled")
+        val SCORE_POSITION = stringPreferencesKey("score_position")
+        val GOAL_ALERT_POSITION = stringPreferencesKey("goal_alert_position")
+        val FINAL_RESULTS_POSITION = stringPreferencesKey("final_results_position")
+        val ALERT_DURATION_SECONDS = intPreferencesKey("alert_duration_seconds")
+        val AUTO_SWITCH_ON_STREAM_STOP = stringPreferencesKey("auto_switch_on_stream_stop")
 
         val OK_GUIDE_FULLSCREEN = booleanPreferencesKey("ok_guide_fullscreen")
         val OK_CHANNELS_FULLSCREEN = booleanPreferencesKey("ok_channels_fullscreen")
@@ -357,6 +523,8 @@ class SettingsDataStore(private val context: Context) {
             epgTimeOffsetHours = prefs[Keys.EPG_OFFSET] ?: 0,
             accentPreset = AccentPreset.fromId(prefs[Keys.ACCENT] ?: AccentPreset.CYAN.id),
             sharperAppBackground = prefs[Keys.SHARPER_APP_BG] ?: true,
+            showSportsOnHome = prefs[Keys.SHOW_SPORTS_ON_HOME] ?: true,
+            pinLiveEventOnHome = prefs[Keys.PIN_LIVE_EVENT_HOME] ?: true,
             epgDensity = EpgDensity.fromId(prefs[Keys.EPG_DENSITY] ?: EpgDensity.STANDARD.id),
             tvGuideStartMode = TvGuideStartMode.fromId(prefs[Keys.TV_GUIDE_START_MODE] ?: TvGuideStartMode.NOW.id),
             tvGuidePreviewMode = TvGuidePreviewMode.fromId(prefs[Keys.PREVIEW_MODE] ?: TvGuidePreviewMode.MINI.id),
@@ -391,6 +559,31 @@ class SettingsDataStore(private val context: Context) {
             hideScores = prefs[Keys.HIDE_SCORES] ?: false,
             sportsModePopups = prefs[Keys.SPORTS_POPUPS] ?: true,
             extraBufferMinutes = prefs[Keys.EXTRA_BUFFER] ?: 30,
+            hideEventClock = prefs[Keys.HIDE_EVENT_CLOCK] ?: false,
+            teamColoursMode = TeamColoursMode.fromId(prefs[Keys.TEAM_COLOURS_MODE] ?: TeamColoursMode.FULL.id),
+            homeTeamOrder = HomeTeamOrder.fromId(prefs[Keys.HOME_TEAM_ORDER] ?: HomeTeamOrder.AUTO.id),
+            eventCardStyle = EventCardStyle.fromId(prefs[Keys.EVENT_CARD_STYLE] ?: EventCardStyle.CLASSIC.id),
+            sportsLayoutMode = SportsLayoutMode.fromId(prefs[Keys.SPORTS_LAYOUT_MODE] ?: SportsLayoutMode.ROWS.id),
+            hiddenSportsCsv = prefs[Keys.HIDDEN_SPORTS_CSV].orEmpty(),
+            hiddenLeaguesCsv = prefs[Keys.HIDDEN_LEAGUES_CSV].orEmpty(),
+            myChannelsOnly = prefs[Keys.MY_CHANNELS_ONLY] ?: false,
+            channelCountriesCsv = prefs[Keys.CHANNEL_COUNTRIES_CSV] ?: "AUTO",
+            sportsChannelGroup = prefs[Keys.SPORTS_CHANNEL_GROUP].orEmpty(),
+            preferredStreamVersion = StreamVersionPreference.fromId(prefs[Keys.PREFERRED_STREAM_VERSION] ?: StreamVersionPreference.BEST_PICTURE.id),
+            includeHiddenCategoriesInSports = prefs[Keys.INCLUDE_HIDDEN_CATEGORIES_SPORTS] ?: false,
+            askWhichChannelToPlay = prefs[Keys.ASK_WHICH_CHANNEL_TO_PLAY] ?: false,
+            startAlertsEnabled = prefs[Keys.START_ALERTS_ENABLED] ?: true,
+            startAlertMinutes = prefs[Keys.START_ALERT_MINUTES] ?: 15,
+            forYouRowsConfig = prefs[Keys.FOR_YOU_ROWS_CONFIG] ?: "live_now,following,starting_soon,top_matchups,college,last_results",
+            sportsModeEnabled = prefs[Keys.SPORTS_MODE_ENABLED] ?: false,
+            otherScoresInPlayer = prefs[Keys.OTHER_SCORES_IN_PLAYER] ?: true,
+            playerScoreTicker = prefs[Keys.PLAYER_SCORE_TICKER] ?: false,
+            goalAlertsEnabled = prefs[Keys.GOAL_ALERTS_ENABLED] ?: true,
+            scorePosition = OverlayCorner.fromId(prefs[Keys.SCORE_POSITION] ?: OverlayCorner.TOP_LEFT.id),
+            goalAlertPosition = GoalAlertPosition.fromId(prefs[Keys.GOAL_ALERT_POSITION] ?: GoalAlertPosition.WITH_SCORES.id),
+            finalResultsPosition = FinalResultPosition.fromId(prefs[Keys.FINAL_RESULTS_POSITION] ?: FinalResultPosition.TOP_RIGHT.id),
+            alertDurationSeconds = prefs[Keys.ALERT_DURATION_SECONDS] ?: 6,
+            autoSwitchOnStreamStop = SportsStreamFailoverMode.fromId(prefs[Keys.AUTO_SWITCH_ON_STREAM_STOP] ?: SportsStreamFailoverMode.OFF.id),
             okInTvGuideOpensFullScreen = prefs[Keys.OK_GUIDE_FULLSCREEN] ?: true,
             okInTvChannelsOpensFullScreen = prefs[Keys.OK_CHANNELS_FULLSCREEN] ?: true,
             remoteUpAction = RemoteButtonAction.fromId(prefs[Keys.REMOTE_UP].orEmpty(), RemoteButtonAction.NEXT_CHANNEL),
@@ -422,6 +615,8 @@ class SettingsDataStore(private val context: Context) {
             "update_epg_start" -> Keys.UPDATE_EPG_START
             "update_epg_on_change" -> Keys.UPDATE_EPG_ON_CHANGE
             "sharper_app_background" -> Keys.SHARPER_APP_BG
+            "show_sports_on_home" -> Keys.SHOW_SPORTS_ON_HOME
+            "pin_live_event_home" -> Keys.PIN_LIVE_EVENT_HOME
             "preview_follows_cursor" -> Keys.PREVIEW_FOLLOWS_CURSOR
             "show_channel_logos" -> Keys.SHOW_LOGOS
             "show_channel_numbers" -> Keys.SHOW_NUMBERS
@@ -437,6 +632,15 @@ class SettingsDataStore(private val context: Context) {
             "auto_reconnect_error" -> Keys.AUTO_RECONNECT
             "hide_scores" -> Keys.HIDE_SCORES
             "sports_mode_popups" -> Keys.SPORTS_POPUPS
+            "hide_event_clock" -> Keys.HIDE_EVENT_CLOCK
+            "my_channels_only" -> Keys.MY_CHANNELS_ONLY
+            "include_hidden_categories_sports" -> Keys.INCLUDE_HIDDEN_CATEGORIES_SPORTS
+            "ask_which_channel_to_play" -> Keys.ASK_WHICH_CHANNEL_TO_PLAY
+            "start_alerts_enabled" -> Keys.START_ALERTS_ENABLED
+            "sports_mode_enabled" -> Keys.SPORTS_MODE_ENABLED
+            "other_scores_in_player" -> Keys.OTHER_SCORES_IN_PLAYER
+            "player_score_ticker" -> Keys.PLAYER_SCORE_TICKER
+            "goal_alerts_enabled" -> Keys.GOAL_ALERTS_ENABLED
             "ok_guide_fullscreen" -> Keys.OK_GUIDE_FULLSCREEN
             "ok_channels_fullscreen" -> Keys.OK_CHANNELS_FULLSCREEN
             "tv_back_sidebar" -> Keys.TV_BACK_SIDEBAR
@@ -461,6 +665,8 @@ class SettingsDataStore(private val context: Context) {
             "timeshift_length_minutes" -> Keys.TIMESHIFT_LENGTH_MIN
             "vod_seek_step_seconds" -> Keys.VOD_SEEK_STEP
             "extra_buffer_minutes" -> Keys.EXTRA_BUFFER
+            "start_alert_minutes" -> Keys.START_ALERT_MINUTES
+            "alert_duration_seconds" -> Keys.ALERT_DURATION_SECONDS
             "recent_channels_limit" -> Keys.RECENT_LIMIT
             else -> return
         }
@@ -487,6 +693,20 @@ class SettingsDataStore(private val context: Context) {
             "subtitle_size_preset" -> Keys.SUBTITLE_SIZE
             "trailer_autoplay_mode" -> Keys.TRAILER_AUTOPLAY
             "aspect_ratio_mode" -> Keys.ASPECT_RATIO
+            "team_colours_mode" -> Keys.TEAM_COLOURS_MODE
+            "home_team_order" -> Keys.HOME_TEAM_ORDER
+            "event_card_style" -> Keys.EVENT_CARD_STYLE
+            "sports_layout_mode" -> Keys.SPORTS_LAYOUT_MODE
+            "hidden_sports_csv" -> Keys.HIDDEN_SPORTS_CSV
+            "hidden_leagues_csv" -> Keys.HIDDEN_LEAGUES_CSV
+            "channel_countries_csv" -> Keys.CHANNEL_COUNTRIES_CSV
+            "sports_channel_group" -> Keys.SPORTS_CHANNEL_GROUP
+            "preferred_stream_version" -> Keys.PREFERRED_STREAM_VERSION
+            "for_you_rows_config" -> Keys.FOR_YOU_ROWS_CONFIG
+            "score_position" -> Keys.SCORE_POSITION
+            "goal_alert_position" -> Keys.GOAL_ALERT_POSITION
+            "final_results_position" -> Keys.FINAL_RESULTS_POSITION
+            "auto_switch_on_stream_stop" -> Keys.AUTO_SWITCH_ON_STREAM_STOP
             "remote_up_action" -> Keys.REMOTE_UP
             "remote_down_action" -> Keys.REMOTE_DOWN
             "remote_left_action" -> Keys.REMOTE_LEFT

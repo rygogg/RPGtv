@@ -81,9 +81,18 @@ object ChannelMatcher {
         "f1" to listOf("f1", "formula 1", "sky sports f1", "espn")
     )
 
+    data class SportsMatchOptions(
+        val countryPriorityCodes: List<String> = listOf("US"),
+        val sportsChannelGroup: String = "",
+        val preferredVersion: com.example.data.local.StreamVersionPreference =
+            com.example.data.local.StreamVersionPreference.BEST_PICTURE,
+        val includeHiddenCategories: Boolean = false
+    )
+
     class ChannelMatchIndex(
         val indexedChannels: List<IndexedChannel>,
-        val epgByTvg: Map<String, List<IndexedEpg>>
+        val epgByTvg: Map<String, List<IndexedEpg>>,
+        val options: SportsMatchOptions = SportsMatchOptions()
     )
 
     class IndexedChannel(
@@ -92,7 +101,9 @@ object ChannelMatcher {
         val groupNorm: String,
         val lowerTvgId: String,
         val isSportsGroup: Boolean,
-        val qualityBoost: Int
+        val versionScore: Int,
+        val countryCode: String,
+        val countryBoost: Int
     )
 
     class IndexedEpg(
@@ -102,12 +113,91 @@ object ChannelMatcher {
         val endTimeMs: Long
     )
 
+    private fun detectCountryCode(channel: ChannelEntity, chNorm: String, groupNorm: String): String {
+        val hay = " ${channel.name} ${channel.groupTitle} ".uppercase(Locale.US)
+        return when {
+            hay.contains(" US ") || hay.contains("US:") || hay.contains("US|") || hay.contains("USA") ||
+                hay.contains("ESPN") || hay.contains("FS1") || hay.contains("CBS") || hay.contains("NBC") ||
+                hay.contains("ABC") || hay.contains("BTN") || hay.contains("SEC NETWORK") || hay.contains("ACC NETWORK") -> "US"
+            hay.contains(" UK ") || hay.contains("UK:") || hay.contains("UK|") || hay.contains("SKY SPORTS") ||
+                hay.contains("TNT SPORTS") || hay.contains("BT SPORT") || hay.contains("BBC") || hay.contains("ITV") -> "GB"
+            hay.contains(" CA ") || hay.contains("CA:") || hay.contains("CA|") || hay.contains("CANADA") ||
+                hay.contains("TSN") || hay.contains("SPORTSNET") -> "CA"
+            hay.contains(" ES ") || hay.contains("ES:") || hay.contains("SPAIN") || hay.contains("MOVISTAR") ||
+                hay.contains("DAZN LALIGA") -> "ES"
+            hay.contains(" DE ") || hay.contains("DE:") || hay.contains("GERMANY") || hay.contains("SKY SPORT DE") -> "DE"
+            hay.contains(" FR ") || hay.contains("FR:") || hay.contains("FRANCE") || hay.contains("CANAL+") ||
+                hay.contains("RMC SPORT") -> "FR"
+            hay.contains(" IT ") || hay.contains("IT:") || hay.contains("ITALY") || hay.contains("SKY SPORT UNO") -> "IT"
+            hay.contains(" MX ") || hay.contains("MX:") || hay.contains("MEXICO") || hay.contains("TUDN") ||
+                hay.contains("TV AZTECA") -> "MX"
+            hay.contains(" AU ") || hay.contains("AU:") || hay.contains("AUSTRALIA") || hay.contains("FOX FOOTY") ||
+                hay.contains("OPTUS") || hay.contains("STAN SPORT") -> "AU"
+            chNorm.contains("bein") || groupNorm.contains("arabic") -> "QA"
+            else -> ""
+        }
+    }
+
+    private fun computeVersionScore(
+        ch: ChannelEntity,
+        chNorm: String,
+        pref: com.example.data.local.StreamVersionPreference
+    ): Int {
+        val rawUpper = "${ch.name} ${ch.qualityTag}".uppercase(Locale.US)
+        val is4k = ch.qualityTag == "4K" || rawUpper.contains("4K") || rawUpper.contains("UHD") || rawUpper.contains("2160")
+        val isFhd = ch.qualityTag == "FHD" || rawUpper.contains("FHD") || rawUpper.contains("1080")
+        val isHd = ch.qualityTag == "HD" || rawUpper.contains(" HD") || rawUpper.contains("720")
+        val isHighFps = rawUpper.contains("60FPS") || rawUpper.contains("50FPS") ||
+            rawUpper.contains("60 FPS") || rawUpper.contains("50 FPS") ||
+            rawUpper.contains("RAW") || rawUpper.contains("HEVC") || rawUpper.contains("VIP")
+        val isLowBitrate = rawUpper.contains("SD") || rawUpper.contains("LQ") ||
+            rawUpper.contains("LOW") || rawUpper.contains("MOBILE") || (!is4k && !isFhd && !isHd)
+
+        return when (pref) {
+            com.example.data.local.StreamVersionPreference.BEST_PICTURE -> when {
+                is4k -> 14
+                isFhd -> 10
+                isHd -> 5
+                else -> 0
+            }
+            com.example.data.local.StreamVersionPreference.SMOOTHEST_MOTION -> {
+                var score = if (isHighFps) 14 else 0
+                score += when {
+                    isFhd -> 6
+                    is4k -> 5
+                    isHd -> 4
+                    else -> 0
+                }
+                score
+            }
+            com.example.data.local.StreamVersionPreference.SLOW_CONNECTION -> when {
+                isLowBitrate -> 14
+                isHd -> 10
+                isFhd -> 4
+                else -> 0
+            }
+        }
+    }
+
     fun buildIndex(
         channels: List<ChannelEntity>,
-        epgPrograms: List<EpgProgramEntity>
+        epgPrograms: List<EpgProgramEntity>,
+        options: SportsMatchOptions = SportsMatchOptions()
     ): ChannelMatchIndex {
-        val indexedChannels = channels.map { ch ->
+        // Respect "Group for Sports" setting, with automatic fallback to all channels if chosen group is empty
+        val filteredChannels = if (options.sportsChannelGroup.isNotBlank()) {
+            val inGroup = channels.filter { it.groupTitle.equals(options.sportsChannelGroup, ignoreCase = true) }
+            inGroup.ifEmpty { channels }
+        } else {
+            channels
+        }
+
+        val normalizedCountries = options.countryPriorityCodes
+            .map { if (it == "UK") "GB" else it.uppercase(Locale.US) }
+
+        val indexedChannels = filteredChannels.map { ch ->
             val groupNorm = normalize(ch.groupTitle)
+            val chNorm = normalize("${ch.name} ${ch.tvgName}")
             val isSportsGroup = groupNorm.contains("sport") || groupNorm.contains("soccer") ||
                 groupNorm.contains("football") || groupNorm.contains("basketball") ||
                 groupNorm.contains("baseball") || groupNorm.contains("hockey") ||
@@ -116,19 +206,19 @@ object ChannelMatcher {
                 groupNorm.contains("mlb") || groupNorm.contains("nhl") ||
                 groupNorm.contains("ufc") || groupNorm.contains("mls") ||
                 groupNorm.contains("epl") || groupNorm.contains("f1")
-            val qualityBoost = when (ch.qualityTag) {
-                "4K" -> 6
-                "FHD" -> 4
-                "HD" -> 2
-                else -> 0
-            }
+            val versionScore = computeVersionScore(ch, chNorm, options.preferredVersion)
+            val countryCode = detectCountryCode(ch, chNorm, groupNorm)
+            val countryIdx = if (countryCode.isNotEmpty()) normalizedCountries.indexOf(countryCode) else -1
+            val countryBoost = if (countryIdx >= 0) (24 - (countryIdx * 4)).coerceAtLeast(4) else 0
             IndexedChannel(
                 channel = ch,
-                chNorm = normalize("${ch.name} ${ch.tvgName}"),
+                chNorm = chNorm,
                 groupNorm = groupNorm,
                 lowerTvgId = ch.tvgId.lowercase(Locale.US),
                 isSportsGroup = isSportsGroup,
-                qualityBoost = qualityBoost
+                versionScore = versionScore,
+                countryCode = countryCode,
+                countryBoost = countryBoost
             )
         }
 
@@ -146,7 +236,7 @@ object ChannelMatcher {
             )
         }
 
-        return ChannelMatchIndex(indexedChannels, epgMap)
+        return ChannelMatchIndex(indexedChannels, epgMap, options)
     }
 
     fun matchEventWithIndex(
@@ -253,7 +343,7 @@ object ChannelMatcher {
                     MatchedStreamOption(
                         channel = ic.channel,
                         matchReason = bestReason,
-                        confidenceScore = bestScore + ic.qualityBoost
+                        confidenceScore = bestScore + ic.countryBoost + ic.versionScore
                     )
                 )
             }
@@ -262,7 +352,7 @@ object ChannelMatcher {
         return matches
             .distinctBy { it.channel.id }
             .sortedByDescending { it.confidenceScore }
-            .take(8)
+            .take(10)
     }
 
     private fun normalize(text: String): String {

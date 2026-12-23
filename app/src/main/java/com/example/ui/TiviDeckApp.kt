@@ -90,8 +90,10 @@ import com.example.data.updater.UpdateInstallState
 import com.example.ui.multiview.MultiviewScreen
 import com.example.ui.player.VideoPlayerOverlay
 import com.example.ui.playlists.PlaylistManagerScreen
+import com.example.data.local.SportsLayoutMode
 import com.example.ui.settings.SettingsCallbacks
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.TiviSettingsSection
 import com.example.ui.settings.UpdateAvailableDialog
 import com.example.ui.sports.MatchCentreContent
 import com.example.ui.sports.SportsHubScreen
@@ -181,6 +183,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var isNavRailFocused by remember { mutableStateOf(false) }
     var showCompactMoreSheet by remember { mutableStateOf(false) }
+    var pendingSettingsSection by remember { mutableStateOf<TiviSettingsSection?>(null) }
 
     val navRailRequesters = remember {
         AppDestination.entries.associateWith { FocusRequester() }
@@ -287,6 +290,12 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                                 updateInfo = updateInfo,
                                 updateInstallState = updateInstallState,
                                 isCheckingUpdates = isCheckingUpdates,
+                                pendingSettingsSection = pendingSettingsSection,
+                                onConsumedSettingsSection = { pendingSettingsSection = null },
+                                onOpenSettingsSection = { section ->
+                                    pendingSettingsSection = section
+                                    currentTabName = AppDestination.SETTINGS.name
+                                },
                                 onNavigateToTab = { currentTabName = it.name },
                                 modifier = Modifier.padding(innerPadding)
                             )
@@ -364,6 +373,12 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                             updateInfo = updateInfo,
                             updateInstallState = updateInstallState,
                             isCheckingUpdates = isCheckingUpdates,
+                            pendingSettingsSection = pendingSettingsSection,
+                            onConsumedSettingsSection = { pendingSettingsSection = null },
+                            onOpenSettingsSection = { section ->
+                                pendingSettingsSection = section
+                                currentTabName = AppDestination.SETTINGS.name
+                            },
                             onNavigateToTab = { currentTabName = it.name },
                             modifier = Modifier.padding(innerPadding)
                         )
@@ -512,6 +527,7 @@ fun TiviDeckApp(viewModel: TiviDeckViewModel) {
                     onDismissScoreAlert = { viewModel.dismissScoreAlert() },
                     onTraktScrobbleNow = { title, pct -> viewModel.trakt.manualScrobbleCurrentProgram(title, pct) },
                     onTraktPause = { pct -> viewModel.trakt.onPlaybackPaused(pct) },
+                    onFailoverSportsStream = viewModel::failoverSportsStream,
                     isTraktScrobbling = traktUiState.activeScrobbleItem != null
                 )
             }
@@ -727,6 +743,9 @@ private fun MainTabContent(
     updateInfo: AppUpdateInfo?,
     updateInstallState: UpdateInstallState,
     isCheckingUpdates: Boolean,
+    pendingSettingsSection: TiviSettingsSection?,
+    onConsumedSettingsSection: () -> Unit,
+    onOpenSettingsSection: (TiviSettingsSection) -> Unit,
     onNavigateToTab: (AppDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -774,6 +793,15 @@ private fun MainTabContent(
                 onSyncAllPlaylists = viewModel::refreshAllPlaylistsForVod,
                 onOpenPlaylists = { onNavigateToTab(AppDestination.PLAYLISTS) },
                 sharperAppBackground = settings.sharperAppBackground,
+                sportsEvents = sportsUiState.allEnrichedEvents.ifEmpty { sportsUiState.events },
+                settings = settings,
+                onOpenMatchCentre = viewModel::openMatchCentre,
+                onWatchSportsChannel = { ch, title, ev -> viewModel.playLiveChannel(ch, title, ev) },
+                onAddSportsToMultiview = { ch ->
+                    viewModel.addToMultiview(ch)
+                    onNavigateToTab(AppDestination.MULTIVIEW)
+                },
+                onOpenSportsHub = { onNavigateToTab(AppDestination.SPORTS_HUB) },
                 modifier = modifier
             )
         }
@@ -922,6 +950,17 @@ private fun MainTabContent(
                 onToggleOnlyMatched = viewModel::toggleOnlyMatchedChannels,
                 onToggleOnlyLive = viewModel::toggleOnlyLiveNow,
                 onToggleHideScores = viewModel::toggleHideScores,
+                onToggleLayoutMode = {
+                    val next = if (settings.sportsLayoutMode == SportsLayoutMode.ROWS) {
+                        SportsLayoutMode.LIST.id
+                    } else {
+                        SportsLayoutMode.ROWS.id
+                    }
+                    viewModel.updateSettingString("sports_layout_mode", next)
+                },
+                onUpdateForYouRows = { csv -> viewModel.updateSettingString("for_you_rows_config", csv) },
+                onHideLeague = viewModel::hideLeagueFromEvents,
+                onOpenSportsSettings = { onOpenSettingsSection(TiviSettingsSection.SPORTS) },
                 onSearchChange = viewModel::updateSportsSearch,
                 onRefresh = viewModel::refreshSports,
                 onToggleFollowLeague = viewModel::toggleFollowLeague,
@@ -1039,6 +1078,7 @@ private fun MainTabContent(
                 settings = settings,
                 playlists = playlists,
                 epgSources = epgSources,
+                groupCounts = groupCounts,
                 totalChannels = totalChannelCount,
                 totalMovies = totalMovies,
                 totalSeries = totalSeries,
@@ -1050,6 +1090,8 @@ private fun MainTabContent(
                 updateInstallState = updateInstallState,
                 isCheckingUpdates = isCheckingUpdates,
                 callbacks = callbacks,
+                initialSection = pendingSettingsSection,
+                onConsumedInitialSection = onConsumedSettingsSection,
                 modifier = modifier
             )
         }

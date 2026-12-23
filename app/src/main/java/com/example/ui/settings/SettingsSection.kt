@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsRemote
+import androidx.compose.material.icons.filled.SportsScore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,8 +59,9 @@ enum class TiviSettingsSection(
     GENERAL("general", "General", "Startup, User-Agent, UDP proxy, backup", Icons.Filled.Settings),
     PLAYLISTS("playlists", "Playlists", "Manage sources, auto-update, VOD sync", Icons.Filled.PlaylistPlay),
     EPG("epg", "EPG", "Sources, update interval, retention, offset", Icons.Filled.CalendarMonth),
-    APPEARANCE("appearance", "Appearance", "Theme, TV Guide, player panel, sorting", Icons.Filled.Palette),
-    PLAYBACK("playback", "Playback", "Buffer, decoders, AFR, aspect ratio, sports", Icons.Filled.PlayCircle),
+    SPORTS("sports", "Sports", "Scores, events, leagues, channels, sports mode", Icons.Filled.SportsScore),
+    APPEARANCE("appearance", "Appearance", "Theme, Home sports, TV Guide, sorting", Icons.Filled.Palette),
+    PLAYBACK("playback", "Playback", "Buffer, decoders, AFR, audio, subtitles", Icons.Filled.PlayCircle),
     REMOTE_CONTROL("remote", "Remote Control", "Player & TV Guide D-pad key bindings", Icons.Filled.SettingsRemote),
     PARENTAL_CONTROLS("parental", "Parental Controls", "PIN lock, adult filter, protected menus", Icons.Filled.Lock),
     OTHER("other", "Other", "History, recordings, cache, reset", Icons.Filled.MoreHoriz),

@@ -10,11 +10,13 @@ import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgDensity
 import com.example.data.local.EpgProgramEntity
 import com.example.data.local.EpgSourceEntity
+import com.example.data.local.FinalResultPosition
 import com.example.data.local.FollowedSportsItemEntity
 import com.example.data.local.GroupCount
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.ScheduledRecordingEntity
 import com.example.data.local.SettingsDataStore
+import com.example.data.local.SportsStreamFailoverMode
 import com.example.data.local.TiviDeckDatabase
 import com.example.data.local.VodEpisodeEntity
 import com.example.data.local.VodMovieEntity
@@ -27,6 +29,7 @@ import com.example.data.sports.CollegeTeamInfo
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LeagueDefinition
 import com.example.data.sports.LeagueStandings
+import com.example.data.sports.LiveAlertKind
 import com.example.data.sports.LiveScoreAlert
 import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportCategory
@@ -107,7 +110,7 @@ data class ChannelGroupFilter(
 )
 
 data class SportsUiState(
-    val activeTab: SportsHubTab = SportsHubTab.FIXTURES,
+    val activeTab: SportsHubTab = SportsHubTab.FOR_YOU,
     val selectedDayOffset: Int = 0,
     val selectedCategory: SportCategory = SportCategory.ALL,
     val selectedLeagueId: String? = null,
@@ -135,6 +138,13 @@ data class SportsUiState(
     val isLoadingTeamSchedule: Boolean = false,
     val manualChannelSearchResults: List<ChannelEntity> = emptyList(),
     val isSearchingManualChannels: Boolean = false
+)
+
+private data class SportsMatchingInputs(
+    val channels: List<ChannelEntity>,
+    val epg: List<EpgProgramEntity>,
+    val followed: List<FollowedSportsItemEntity>,
+    val settings: AppSettings
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -284,19 +294,40 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
 
     private val _rawSportsEvents = MutableStateFlow<List<SportEvent>>(emptyList())
     private val _sportsUiState = MutableStateFlow(SportsUiState())
+    private val sportsMatchingInputs = combine(
+        sportsChannels,
+        epgPrograms,
+        followedSports,
+        settings
+    ) { channels, epg, followed, appSettings ->
+        SportsMatchingInputs(channels, epg, followed, appSettings)
+    }
+
     val sportsUiState: StateFlow<SportsUiState> = combine(
         _sportsUiState,
         _rawSportsEvents,
-        sportsChannels,
-        epgPrograms,
-        followedSports
-    ) { ui, rawEvents, channels, epg, followed ->
+        sportsMatchingInputs
+    ) { ui, rawEvents, inputs ->
+        val channels = inputs.channels
+        val epg = inputs.epg
+        val followed = inputs.followed
+        val appSettings = inputs.settings
+
         val followedIds = followed.map { it.id }.toHashSet()
+        val matchOptions = ChannelMatcher.SportsMatchOptions(
+            countryPriorityCodes = appSettings.channelCountryCodes,
+            sportsChannelGroup = appSettings.sportsChannelGroup,
+            preferredVersion = appSettings.preferredStreamVersion,
+            includeHiddenCategories = appSettings.includeHiddenCategoriesInSports
+        )
         val matchIndex = if (rawEvents.isNotEmpty() && channels.isNotEmpty()) {
-            ChannelMatcher.buildIndex(channels, epg)
+            ChannelMatcher.buildIndex(channels, epg, matchOptions)
         } else {
             null
         }
+        val hiddenSports = appSettings.hiddenSportsSet
+        val hiddenLeagues = appSettings.hiddenLeaguesSet
+
         val enriched = rawEvents.map { ev ->
             val awayFollowKey = "team:${ev.leagueId}:${ev.away.id}"
             val homeFollowKey = "team:${ev.leagueId}:${ev.home.id}"
@@ -310,6 +341,9 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
                 emptyList()
             }
             ev.copy(matchedStreams = matches, isFollowed = isFollowed)
+        }.filter { ev ->
+            // IPTV Deck rule: Hidden sports and leagues stay out of Sports, except teams and competitions you follow
+            ev.isFollowed || !SportsCatalog.isLeagueHidden(ev.leagueId, hiddenSports, hiddenLeagues)
         }
 
         val sortedAll = enriched.sortedWith(
@@ -321,9 +355,10 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         )
 
         val q = ui.searchQuery.trim().lowercase(Locale.US)
+        val requireMatched = ui.onlyMatchedChannels || appSettings.myChannelsOnly
         val filtered = sortedAll.filter { ev ->
             if (ui.selectedCategory == SportCategory.FOLLOWING && !ev.isFollowed) return@filter false
-            if (ui.onlyMatchedChannels && ev.matchedStreams.isEmpty()) return@filter false
+            if (requireMatched && ev.matchedStreams.isEmpty()) return@filter false
             if (ui.onlyLiveNow && ev.phase != EventPhase.LIVE) return@filter false
             if (q.isNotEmpty()) {
                 val hay = "${ev.name} ${ev.away.name} ${ev.home.name} ${ev.leagueName} ${ev.broadcasts.joinToString(" ")}".lowercase(Locale.US)
@@ -332,7 +367,13 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
             true
         }
 
-        ui.copy(events = filtered, allEnrichedEvents = sortedAll)
+        val effectiveAll = if (appSettings.myChannelsOnly) {
+            sortedAll.filter { it.matchedStreams.isNotEmpty() }
+        } else {
+            sortedAll
+        }
+
+        ui.copy(events = filtered, allEnrichedEvents = effectiveAll)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SportsUiState())
@@ -341,6 +382,8 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
     private val _liveScoreAlert = MutableStateFlow<LiveScoreAlert?>(null)
     val liveScoreAlert: StateFlow<LiveScoreAlert?> = _liveScoreAlert.asStateFlow()
     private val previousScoresByEventId = mutableMapOf<String, String>()
+    private val previousPhasesByEventId = mutableMapOf<String, EventPhase>()
+    private val remindedStartEventIds = mutableSetOf<String>()
 
     // Transient UI status messages
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -847,8 +890,15 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         if (rawEvents.isEmpty()) return emptyList()
         val channels = sportsChannels.value
         val epg = epgPrograms.value
+        val appSettings = settings.value
         val followedIds = followedSports.value.map { it.id }.toHashSet()
-        val matchIndex = if (channels.isNotEmpty()) ChannelMatcher.buildIndex(channels, epg) else null
+        val matchOptions = ChannelMatcher.SportsMatchOptions(
+            countryPriorityCodes = appSettings.channelCountryCodes,
+            sportsChannelGroup = appSettings.sportsChannelGroup,
+            preferredVersion = appSettings.preferredStreamVersion,
+            includeHiddenCategories = appSettings.includeHiddenCategoriesInSports
+        )
+        val matchIndex = if (channels.isNotEmpty()) ChannelMatcher.buildIndex(channels, epg, matchOptions) else null
         return rawEvents.map { ev ->
             val isFollowed = followedIds.contains("team:${ev.leagueId}:${ev.away.id}") ||
                 followedIds.contains("team:${ev.leagueId}:${ev.home.id}") ||
@@ -1086,15 +1136,84 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.deleteRecording(id) }
     }
 
+    fun hideLeagueFromEvents(leagueId: String, leagueName: String) {
+        viewModelScope.launch {
+            val next = (settings.value.hiddenLeaguesSet + leagueId).sorted().joinToString(",")
+            settingsStore.updateString("hidden_leagues_csv", next)
+            _statusMessage.value = "Hidden $leagueName — re-enable in Settings → Sports"
+        }
+    }
+
+    fun failoverSportsStream(
+        failedChannelId: Long,
+        event: SportEvent,
+        mode: SportsStreamFailoverMode
+    ) {
+        if (mode == SportsStreamFailoverMode.OFF) return
+        val candidates = event.matchedStreams.map { it.channel }.filter { it.id != failedChannelId }
+        if (candidates.isEmpty()) return
+
+        val failedChannel = event.matchedStreams.firstOrNull { it.channel.id == failedChannelId }?.channel
+        val nextChannel = if (mode == SportsStreamFailoverMode.ANOTHER_VERSION_FIRST && failedChannel != null) {
+            val baseKey = normalizeBaseChannelName(failedChannel.name)
+            candidates.firstOrNull { normalizeBaseChannelName(it.name) == baseKey } ?: candidates.first()
+        } else {
+            candidates.first()
+        }
+
+        _statusMessage.value = "Switched to ${nextChannel.name} (${nextChannel.qualityTag})"
+        playLiveChannel(nextChannel, event.shortName, event)
+    }
+
+    private fun normalizeBaseChannelName(name: String): String {
+        return name.lowercase(Locale.US)
+            .replace(Regex("\\b(uhd|4k|fhd|hd|sd|hevc|h265|60fps|50fps|raw|vip|backup|us|uk|ca|es|de|fr)\\b"), "")
+            .replace(Regex("[^a-z0-9]+"), "")
+            .trim()
+    }
+
     private fun startLiveScorePolling() {
         livePollJob?.cancel()
         livePollJob = viewModelScope.launch {
             while (isActive) {
-                delay(40_000L)
+                delay(35_000L)
                 val s = settings.value
-                if (!s.sportsModePopups || s.hideScores) continue
-                val liveNow = _rawSportsEvents.value.filter { it.phase == EventPhase.LIVE }
-                if (liveNow.isEmpty() || _activePlayback.value == null) continue
+                val sportsModeActive = s.sportsModeEnabled || s.sportsModePopups
+                val allNow = _rawSportsEvents.value
+                val followedIds = followedSports.value.map { it.id }.toHashSet()
+
+                // 1. Start alerts for followed upcoming events (works even outside player or while watching)
+                if (s.startAlertsEnabled && allNow.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    val leadWindowMs = s.startAlertMinutes.coerceIn(5, 30) * 60_000L
+                    val upcomingFollowed = allNow.firstOrNull { ev ->
+                        if (ev.phase != EventPhase.UPCOMING || ev.id in remindedStartEventIds) return@firstOrNull false
+                        val isFollowed = followedIds.contains("team:${ev.leagueId}:${ev.away.id}") ||
+                            followedIds.contains("team:${ev.leagueId}:${ev.home.id}") ||
+                            followedIds.contains("league:${ev.leagueId}")
+                        val diff = ev.startTimeMs - nowMs
+                        isFollowed && diff in 0L..leadWindowMs
+                    }
+                    if (upcomingFollowed != null) {
+                        remindedStartEventIds.add(upcomingFollowed.id)
+                        val minsLeft = ((upcomingFollowed.startTimeMs - nowMs) / 60_000L).coerceAtLeast(1L)
+                        if (_activePlayback.value != null) {
+                            _liveScoreAlert.value = LiveScoreAlert(
+                                eventId = upcomingFollowed.id,
+                                leagueShortName = upcomingFollowed.leagueShortName,
+                                summaryText = "${upcomingFollowed.away.shortName} vs ${upcomingFollowed.home.shortName}",
+                                statusDetail = "Starts in ${minsLeft}m",
+                                kind = LiveAlertKind.START_REMINDER
+                            )
+                        } else {
+                            _statusMessage.value = "Starting in ${minsLeft}m: ${upcomingFollowed.away.shortName} vs ${upcomingFollowed.home.shortName}"
+                        }
+                    }
+                }
+
+                if (!sportsModeActive || s.hideScores || _activePlayback.value == null) continue
+                val liveNow = allNow.filter { it.phase == EventPhase.LIVE }
+                if (liveNow.isEmpty()) continue
 
                 val todayKey = daySlots.firstOrNull { it.dayOffset == 0 }?.dateKey ?: continue
                 val leagueIds = liveNow.map { it.leagueId }.distinct()
@@ -1105,18 +1224,39 @@ class TiviDeckViewModel(application: Application) : AndroidViewModel(application
                     repository.fetchSportsForDate(leagues, todayKey, forceRefresh = true)
                 }.getOrNull() ?: continue
 
-                for (ev in updated.filter { it.phase == EventPhase.LIVE }) {
+                for (ev in updated) {
                     val newSig = "${ev.away.score}-${ev.home.score}"
                     val prevSig = previousScoresByEventId[ev.id]
-                    if (prevSig != null && prevSig != newSig) {
+                    val prevPhase = previousPhasesByEventId[ev.id]
+                    val isFollowed = followedIds.contains("team:${ev.leagueId}:${ev.away.id}") ||
+                        followedIds.contains("team:${ev.leagueId}:${ev.home.id}") ||
+                        followedIds.contains("league:${ev.leagueId}")
+
+                    if (ev.phase == EventPhase.LIVE && s.goalAlertsEnabled && prevSig != null && prevSig != newSig) {
                         _liveScoreAlert.value = LiveScoreAlert(
                             eventId = ev.id,
                             leagueShortName = ev.leagueShortName,
                             summaryText = "${ev.away.abbreviation} ${ev.away.score} - ${ev.home.score} ${ev.home.abbreviation}",
-                            statusDetail = ev.statusDetail
+                            statusDetail = ev.statusDetail,
+                            kind = LiveAlertKind.GOAL_OR_SCORE
+                        )
+                    } else if (
+                        ev.phase == EventPhase.FINAL &&
+                        prevPhase == EventPhase.LIVE &&
+                        isFollowed &&
+                        s.finalResultsPosition != FinalResultPosition.OFF
+                    ) {
+                        _liveScoreAlert.value = LiveScoreAlert(
+                            eventId = ev.id,
+                            leagueShortName = ev.leagueShortName,
+                            summaryText = "${ev.away.abbreviation} ${ev.away.score} - ${ev.home.score} ${ev.home.abbreviation}",
+                            statusDetail = "FINAL",
+                            kind = LiveAlertKind.FINAL_RESULT
                         )
                     }
+
                     previousScoresByEventId[ev.id] = newSig
+                    previousPhasesByEventId[ev.id] = ev.phase
                 }
             }
         }

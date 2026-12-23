@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +79,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -101,14 +103,23 @@ import com.example.data.local.AspectRatioMode
 import com.example.data.local.AudioOutputMode
 import com.example.data.local.AutoFrameRateMode
 import com.example.data.local.ChannelEntity
+import com.example.data.local.FinalResultPosition
+import com.example.data.local.GoalAlertPosition
+import com.example.data.local.OverlayCorner
 import com.example.data.local.RemoteButtonAction
+import com.example.data.local.SportsStreamFailoverMode
 import com.example.data.local.SubtitlePreferenceMode
+import com.example.data.local.TeamColoursMode
 import com.example.data.sports.EventPhase
+import com.example.data.sports.LiveAlertKind
 import com.example.data.sports.LiveScoreAlert
 import com.example.data.sports.MatchCentreDetail
 import com.example.data.sports.SportEvent
 import com.example.ui.PlaybackSession
 import com.example.ui.sports.MatchCentreContent
+import com.example.ui.sports.formatEventStatusLabel
+import com.example.ui.sports.orderedCompetitors
+import com.example.ui.sports.parseTeamColor
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.BroadcastSurface
 import com.example.ui.theme.LiveCrimson
@@ -148,11 +159,15 @@ fun VideoPlayerOverlay(
     onDismissScoreAlert: () -> Unit,
     onTraktScrobbleNow: (String, Float) -> Unit,
     onTraktPause: (Float) -> Unit,
+    onFailoverSportsStream: (Long, SportEvent, SportsStreamFailoverMode) -> Unit = { _, _, _ -> },
     isTraktScrobbling: Boolean = false
 ) {
     val context = LocalContext.current
     var showControls by remember { mutableStateOf(true) }
-    var showSportsTicker by remember { mutableStateOf(settings.sportsModePopups && !session.isVod) }
+    var sportsModeOn by remember(settings.sportsModeEnabled, settings.sportsModePopups) {
+        mutableStateOf(settings.sportsModeEnabled || settings.sportsModePopups)
+    }
+    var tickerRotationIndex by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
@@ -388,14 +403,24 @@ fun VideoPlayerOverlay(
         }
     }
 
-    // Auto-reconnect on transient live stream errors if enabled in Playback settings
-    LaunchedEffect(playbackError, settings.autoReconnectOnError) {
-        if (playbackError != null && settings.autoReconnectOnError && !session.isVod) {
-            delay(3500L)
-            playbackError = null
-            isBuffering = true
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
+    // IPTV Deck "Switch channel when the picture stops" + auto-reconnect failover
+    LaunchedEffect(playbackError, settings.autoReconnectOnError, settings.autoSwitchOnStreamStop, session.streamUrl) {
+        if (playbackError != null && !session.isVod) {
+            val associated = session.associatedEvent
+            if (
+                associated != null &&
+                settings.autoSwitchOnStreamStop != SportsStreamFailoverMode.OFF &&
+                associated.matchedStreams.size > 1
+            ) {
+                delay(2400L)
+                onFailoverSportsStream(session.channel.id, associated, settings.autoSwitchOnStreamStop)
+            } else if (settings.autoReconnectOnError) {
+                delay(3500L)
+                playbackError = null
+                isBuffering = true
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
         }
     }
 
@@ -453,11 +478,34 @@ fun VideoPlayerOverlay(
         }
     }
 
-    // Auto-dismiss live score popup after 7s
-    LaunchedEffect(liveScoreAlert) {
+    // Auto-dismiss live score / goal / final result popup after configured IPTV Deck alert duration
+    LaunchedEffect(liveScoreAlert, settings.alertDurationSeconds) {
         if (liveScoreAlert != null) {
-            delay(7000L)
+            delay(settings.alertDurationSeconds.coerceIn(4, 30) * 1000L)
             onDismissScoreAlert()
+        }
+    }
+
+    val liveOnlyEvents = remember(liveEvents) {
+        liveEvents.filter { it.phase == EventPhase.LIVE }
+    }
+    val hudTickerEvents = remember(liveOnlyEvents, liveEvents, session.isVod) {
+        if (session.isVod) {
+            liveEvents.filter { it.isFollowed && it.phase == EventPhase.LIVE }
+                .ifEmpty { liveEvents.filter { it.isFollowed } }
+                .ifEmpty { liveOnlyEvents }
+        } else {
+            liveOnlyEvents.ifEmpty { liveEvents }
+        }
+    }
+
+    // Rotate top Sports Mode Score Ticker every 5 seconds while controls are hidden
+    LaunchedEffect(sportsModeOn, settings.playerScoreTicker, showControls, hudTickerEvents.size) {
+        if (sportsModeOn && settings.playerScoreTicker && !showControls && hudTickerEvents.isNotEmpty()) {
+            while (true) {
+                delay(5000L)
+                tickerRotationIndex = (tickerRotationIndex + 1) % hudTickerEvents.size
+            }
         }
     }
 
@@ -567,23 +615,191 @@ fun VideoPlayerOverlay(
             }
         }
 
-        // Sports Mode Live Score Popup Banner (IPTV Deck signature!)
+        // IPTV Deck Sports Mode: Rotating Top Score Ticker (visible while controls are hidden)
+        val showRotatingTicker = sportsModeOn &&
+            settings.playerScoreTicker &&
+            !showControls &&
+            !settings.hideScores &&
+            hudTickerEvents.isNotEmpty()
         AnimatedVisibility(
-            visible = liveScoreAlert != null && !settings.hideScores,
+            visible = showRotatingTicker,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.TopEnd)
+                .align(Alignment.TopCenter)
                 .safeDrawingPadding()
-                .padding(top = 64.dp, end = 16.dp)
+                .padding(top = 10.dp, start = 16.dp, end = 16.dp)
         ) {
-            liveScoreAlert?.let { alert ->
+            val tickerEvent = hudTickerEvents[tickerRotationIndex % hudTickerEvents.size.coerceAtLeast(1)]
+            val (t1, t2) = orderedCompetitors(tickerEvent, settings.homeTeamOrder)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = BroadcastObsidian.copy(alpha = 0.86f),
+                modifier = Modifier
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                    .clickable { onOpenMatchCentre(tickerEvent) }
+                    .testTag("player_rotating_score_ticker")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (tickerEvent.phase == EventPhase.LIVE) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(LiveCrimson)
+                        )
+                    }
+                    Text(
+                        text = tickerEvent.leagueShortName.uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${t1.abbreviation} ${t1.score} - ${t2.score} ${t2.abbreviation}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White
+                    )
+                    Text(
+                        text = formatEventStatusLabel(tickerEvent, false, settings.hideEventClock),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (tickerEvent.phase == EventPhase.LIVE) LiveCrimson else Color.White.copy(alpha = 0.72f)
+                    )
+                }
+            }
+        }
+
+        // IPTV Deck Sports Mode: Corner Live Score Card (respects Score position & Team colours)
+        val cornerEvent = remember(session.associatedEvent, hudTickerEvents) {
+            session.associatedEvent ?: hudTickerEvents.firstOrNull { it.phase == EventPhase.LIVE }
+        }
+        val scoreCornerAlignment = cornerAlignment(settings.scorePosition)
+        AnimatedVisibility(
+            visible = sportsModeOn && !showControls && !settings.hideScores && cornerEvent != null && !settings.playerScoreTicker,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(scoreCornerAlignment)
+                .safeDrawingPadding()
+                .padding(16.dp)
+        ) {
+            cornerEvent?.let { ev ->
+                val (t1, t2) = orderedCompetitors(ev, settings.homeTeamOrder)
+                val c1 = parseTeamColor(t1.colorHex, MaterialTheme.colorScheme.primary)
+                val c2 = parseTeamColor(t2.colorHex, StadiumEmerald)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = BroadcastObsidian.copy(alpha = 0.92f),
+                    color = BroadcastObsidian.copy(alpha = 0.88f),
                     modifier = Modifier
-                        .border(1.5.dp, StadiumEmerald, RoundedCornerShape(12.dp))
+                        .border(
+                            width = 1.dp,
+                            color = if (settings.teamColoursMode == TeamColoursMode.OFF) {
+                                Color.White.copy(alpha = 0.25f)
+                            } else {
+                                c1.copy(alpha = 0.75f)
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onOpenMatchCentre(ev) }
+                        .testTag("player_corner_score_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .then(
+                                if (settings.teamColoursMode == TeamColoursMode.FULL) {
+                                    Modifier.background(
+                                        Brush.horizontalGradient(
+                                            listOf(c1.copy(alpha = 0.3f), BroadcastObsidian.copy(alpha = 0.9f), c2.copy(alpha = 0.3f))
+                                        )
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (ev.phase == EventPhase.LIVE) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(LiveCrimson)
+                                )
+                            }
+                            Text(
+                                text = "${ev.leagueShortName} • ${formatEventStatusLabel(ev, false, settings.hideEventClock)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ev.phase == EventPhase.LIVE) LiveCrimson else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = "${t1.abbreviation} ${t1.score} - ${t2.score} ${t2.abbreviation}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        // IPTV Deck Sports Mode: Goal Alert / Start Reminder / Final Result Popup (positioned per setting!)
+        val alertAlignment: Alignment? = liveScoreAlert?.let { alert ->
+            when (alert.kind) {
+                LiveAlertKind.FINAL_RESULT -> when (settings.finalResultsPosition) {
+                    FinalResultPosition.OFF -> null
+                    FinalResultPosition.TOP_LEFT -> Alignment.TopStart
+                    FinalResultPosition.TOP_RIGHT -> Alignment.TopEnd
+                    FinalResultPosition.BOTTOM_LEFT -> Alignment.BottomStart
+                    FinalResultPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+                }
+                LiveAlertKind.GOAL_OR_SCORE, LiveAlertKind.START_REMINDER -> when (settings.goalAlertPosition) {
+                    GoalAlertPosition.WITH_SCORES -> scoreCornerAlignment
+                    GoalAlertPosition.TOP_LEFT -> Alignment.TopStart
+                    GoalAlertPosition.TOP_RIGHT -> Alignment.TopEnd
+                    GoalAlertPosition.BOTTOM_LEFT -> Alignment.BottomStart
+                    GoalAlertPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = liveScoreAlert != null && alertAlignment != null && !settings.hideScores,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(alertAlignment ?: Alignment.TopEnd)
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp, vertical = 62.dp)
+        ) {
+            liveScoreAlert?.let { alert ->
+                val accentColor = when (alert.kind) {
+                    LiveAlertKind.FINAL_RESULT -> TrophyAmber
+                    LiveAlertKind.START_REMINDER -> MaterialTheme.colorScheme.primary
+                    LiveAlertKind.GOAL_OR_SCORE -> StadiumEmerald
+                }
+                val headerLabel = when (alert.kind) {
+                    LiveAlertKind.FINAL_RESULT -> "FINAL RESULT • ${alert.leagueShortName}"
+                    LiveAlertKind.START_REMINDER -> "STARTING SOON • ${alert.leagueShortName}"
+                    LiveAlertKind.GOAL_OR_SCORE -> "GOAL / SCORE • ${alert.leagueShortName}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = BroadcastObsidian.copy(alpha = 0.94f),
+                    modifier = Modifier
+                        .border(1.5.dp, accentColor, RoundedCornerShape(12.dp))
                         .clickable { onDismissScoreAlert() }
+                        .testTag("player_live_score_alert")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -594,17 +810,19 @@ fun VideoPlayerOverlay(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(LiveCrimson)
+                                .background(if (alert.kind == LiveAlertKind.GOAL_OR_SCORE) LiveCrimson else accentColor)
                         )
                         Column {
                             Text(
-                                text = "SCORE UPDATE • ${alert.leagueShortName}",
+                                text = headerLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = StadiumEmerald
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor
                             )
                             Text(
                                 text = "${alert.summaryText} (${alert.statusDetail})",
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                         }
@@ -737,36 +955,34 @@ fun VideoPlayerOverlay(
                         )
                     }
 
-                    if (!session.isVod) {
+                    IconButton(
+                        onClick = { sportsModeOn = !sportsModeOn },
+                        modifier = Modifier
+                            .tvFocusRing(CircleShape)
+                            .testTag("player_sports_mode_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SportsScore,
+                            contentDescription = stringResource(R.string.cd_sports_mode),
+                            tint = if (sportsModeOn) StadiumEmerald else Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+
+                    val targetEvent = session.associatedEvent ?: liveEvents.firstOrNull { it.phase == EventPhase.LIVE } ?: liveEvents.firstOrNull()
+                    if (targetEvent != null) {
                         IconButton(
-                            onClick = { showSportsTicker = !showSportsTicker },
+                            onClick = {
+                                if (activeMatchCentre != null) onCloseMatchCentre() else onOpenMatchCentre(targetEvent)
+                            },
                             modifier = Modifier
                                 .tvFocusRing(CircleShape)
-                                .testTag("player_sports_mode_btn")
+                                .testTag("player_match_centre_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.SportsScore,
-                                contentDescription = stringResource(R.string.cd_sports_mode),
-                                tint = if (showSportsTicker) StadiumEmerald else Color.White.copy(alpha = 0.7f)
+                                imageVector = Icons.Filled.Analytics,
+                                contentDescription = stringResource(R.string.cd_match_centre),
+                                tint = if (activeMatchCentre != null) MaterialTheme.colorScheme.primary else Color.White
                             )
-                        }
-
-                        val targetEvent = session.associatedEvent ?: liveEvents.firstOrNull { it.phase == EventPhase.LIVE } ?: liveEvents.firstOrNull()
-                        if (targetEvent != null) {
-                            IconButton(
-                                onClick = {
-                                    if (activeMatchCentre != null) onCloseMatchCentre() else onOpenMatchCentre(targetEvent)
-                                },
-                                modifier = Modifier
-                                    .tvFocusRing(CircleShape)
-                                    .testTag("player_match_centre_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Analytics,
-                                    contentDescription = stringResource(R.string.cd_match_centre),
-                                    tint = if (activeMatchCentre != null) MaterialTheme.colorScheme.primary else Color.White
-                                )
-                            }
                         }
                     }
 
@@ -821,13 +1037,14 @@ fun VideoPlayerOverlay(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Sports Mode Live Ticker inside Player
-                    if (showSportsTicker && liveEvents.isNotEmpty() && !settings.hideScores) {
+                    // Sports Mode "Other scores in the player" Strip (works on live channels & followed events in VOD)
+                    if (sportsModeOn && settings.otherScoresInPlayer && hudTickerEvents.isNotEmpty() && !settings.hideScores) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.testTag("player_live_scores_ticker")
                         ) {
-                            items(liveEvents.take(10), key = { it.id }) { ev ->
+                            items(hudTickerEvents.take(12), key = { it.id }) { ev ->
+                                val (t1, t2) = orderedCompetitors(ev, settings.homeTeamOrder)
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = BroadcastSurface.copy(alpha = 0.88f),
@@ -850,12 +1067,12 @@ fun VideoPlayerOverlay(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "${ev.away.abbreviation} ${ev.away.score} - ${ev.home.score} ${ev.home.abbreviation}",
+                                            text = "${t1.abbreviation} ${t1.score} - ${t2.score} ${t2.abbreviation}",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = Color.White
                                         )
                                         Text(
-                                            text = ev.statusDetail,
+                                            text = formatEventStatusLabel(ev, false, settings.hideEventClock),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (ev.phase == EventPhase.LIVE) LiveCrimson else Color.White.copy(alpha = 0.65f)
                                         )
@@ -1109,4 +1326,11 @@ fun VideoPlayerOverlay(
             }
         }
     }
+}
+
+private fun cornerAlignment(corner: OverlayCorner): Alignment = when (corner) {
+    OverlayCorner.TOP_LEFT -> Alignment.TopStart
+    OverlayCorner.TOP_RIGHT -> Alignment.TopEnd
+    OverlayCorner.BOTTOM_LEFT -> Alignment.BottomStart
+    OverlayCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
 }

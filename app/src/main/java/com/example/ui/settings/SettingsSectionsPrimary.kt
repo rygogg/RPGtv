@@ -947,6 +947,21 @@ fun AppearanceSettingsPane(
             onSelect = { callbacks.onUpdateString("channel_sort_order", it.id) }
         )
     }
+
+    TiviSettingsGroupCard(title = "Home Screen Sports") {
+        TiviSettingsToggleRow(
+            title = "Show Sports row on Home",
+            subtitle = "Display live and upcoming games right on the Discover Home screen",
+            checked = settings.showSportsOnHome,
+            onCheckedChange = { callbacks.onUpdateBoolean("show_sports_on_home", it) }
+        )
+        TiviSettingsToggleRow(
+            title = "Pin live event on Home",
+            subtitle = "Pin a featured live match card at the top of Discover when games are live",
+            checked = settings.pinLiveEventOnHome,
+            onCheckedChange = { callbacks.onUpdateBoolean("pin_live_event_home", it) }
+        )
+    }
 }
 
 @Composable

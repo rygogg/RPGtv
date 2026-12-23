@@ -342,6 +342,24 @@ object SportsCatalog {
             fallbackBroadcastHints = listOf("ESPN", "ESPN2", "ABC", "Sky Sports")
         ),
         LeagueDefinition(
+            id = "nascar",
+            name = "NASCAR Cup Series",
+            shortName = "NASCAR",
+            category = SportCategory.OTHER,
+            espnSport = "racing",
+            espnLeague = "nascar-premier",
+            fallbackBroadcastHints = listOf("FOX", "FS1", "NBC", "USA", "TNT")
+        ),
+        LeagueDefinition(
+            id = "indycar",
+            name = "IndyCar Series",
+            shortName = "IndyCar",
+            category = SportCategory.OTHER,
+            espnSport = "racing",
+            espnLeague = "irl",
+            fallbackBroadcastHints = listOf("FOX", "FS1", "NBC", "Peacock")
+        ),
+        LeagueDefinition(
             id = "ufc",
             name = "UFC / MMA",
             shortName = "UFC",
@@ -378,6 +396,33 @@ object SportsCatalog {
             fallbackBroadcastHints = listOf("CBS", "NBC", "Golf Channel", "ESPN+")
         ),
         LeagueDefinition(
+            id = "afl",
+            name = "AFL (Australian Football)",
+            shortName = "AFL",
+            category = SportCategory.OTHER,
+            espnSport = "australian-football",
+            espnLeague = "afl",
+            fallbackBroadcastHints = listOf("FS1", "FS2", "Fox Footy", "TNT Sports")
+        ),
+        LeagueDefinition(
+            id = "rugby_union",
+            name = "Rugby Union (Premiership & Six Nations)",
+            shortName = "Rugby U",
+            category = SportCategory.OTHER,
+            espnSport = "rugby",
+            espnLeague = "267979",
+            fallbackBroadcastHints = listOf("Peacock", "NBC", "TNT Sports", "Sky Sports")
+        ),
+        LeagueDefinition(
+            id = "rugby_league",
+            name = "Rugby League (NRL)",
+            shortName = "NRL",
+            category = SportCategory.OTHER,
+            espnSport = "rugby-league",
+            espnLeague = "3",
+            fallbackBroadcastHints = listOf("FS2", "Fox League", "Sky Sports")
+        ),
+        LeagueDefinition(
             id = "pll",
             name = "Premier Lacrosse League",
             shortName = "PLL",
@@ -399,6 +444,173 @@ object SportsCatalog {
         "ncaa_volleyball_w",
         "ncaa_volleyball_m"
     ).mapNotNull { id -> leagues.find { it.id == id } }
+
+    /**
+     * All 24 IPTV Deck "Sports and leagues" top-level sport entries in exact IPTV Deck order.
+     */
+    data class IptvDeckSportGroup(
+        val id: String,
+        val label: String,
+        val leagueIds: List<String>
+    )
+
+    val sportGroups: List<IptvDeckSportGroup> = listOf(
+        IptvDeckSportGroup(
+            id = "football",
+            label = "Football",
+            leagueIds = listOf(
+                "epl", "ucl", "laliga", "bundesliga", "seriea", "ligue1", "uel",
+                "mls", "ligamx", "eredivisie", "primeira",
+                "ncaa_soccer_m", "ncaa_soccer_w",
+                "fifa_world_cup", "fifa_wwc", "usmnt_intl", "uswnt_intl"
+            )
+        ),
+        IptvDeckSportGroup(
+            id = "basketball",
+            label = "Basketball",
+            leagueIds = listOf("nba", "ncaam", "ncaaw", "wnba")
+        ),
+        IptvDeckSportGroup(
+            id = "american_football",
+            label = "American football",
+            leagueIds = listOf("nfl", "cfb")
+        ),
+        IptvDeckSportGroup(
+            id = "baseball",
+            label = "Baseball",
+            leagueIds = listOf("mlb", "college_baseball", "college_softball")
+        ),
+        IptvDeckSportGroup(
+            id = "tennis",
+            label = "Tennis",
+            leagueIds = listOf("atp", "wta")
+        ),
+        IptvDeckSportGroup(
+            id = "moto",
+            label = "Moto",
+            leagueIds = listOf("f1", "nascar", "indycar")
+        ),
+        IptvDeckSportGroup(
+            id = "combat",
+            label = "Combat sports",
+            leagueIds = listOf("ufc")
+        ),
+        IptvDeckSportGroup(
+            id = "hockey",
+            label = "Hockey",
+            leagueIds = listOf("nhl")
+        ),
+        IptvDeckSportGroup(
+            id = "cricket",
+            label = "Cricket",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "rugby_union",
+            label = "Rugby union",
+            leagueIds = listOf("rugby_union")
+        ),
+        IptvDeckSportGroup(
+            id = "rugby_league",
+            label = "Rugby league",
+            leagueIds = listOf("rugby_league")
+        ),
+        IptvDeckSportGroup(
+            id = "golf",
+            label = "Golf",
+            leagueIds = listOf("pga")
+        ),
+        IptvDeckSportGroup(
+            id = "handball",
+            label = "Handball",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "volleyball",
+            label = "Volleyball",
+            leagueIds = listOf("ncaa_volleyball_w", "ncaa_volleyball_m")
+        ),
+        IptvDeckSportGroup(
+            id = "darts",
+            label = "Darts",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "snooker",
+            label = "Snooker",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "cycling",
+            label = "Cycling",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "australian_football",
+            label = "Australian football",
+            leagueIds = listOf("afl")
+        ),
+        IptvDeckSportGroup(
+            id = "winter_sports",
+            label = "Winter sports",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "skating",
+            label = "Skating",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "padel",
+            label = "Padel",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "fishing",
+            label = "Fishing",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "surfing",
+            label = "Surfing",
+            leagueIds = emptyList()
+        ),
+        IptvDeckSportGroup(
+            id = "skateboarding",
+            label = "Skateboarding",
+            leagueIds = emptyList()
+        )
+    )
+
+    private val leagueToSportGroupId: Map<String, String> = buildMap {
+        sportGroups.forEach { group ->
+            group.leagueIds.forEach { lid -> put(lid, group.id) }
+        }
+        put("pll", "american_football")
+    }
+
+    private val northAmericanLeagueIds: Set<String> = setOf(
+        "nfl", "cfb", "nba", "ncaam", "ncaaw", "wnba",
+        "mlb", "college_baseball", "college_softball",
+        "nhl", "mls", "ncaa_soccer_m", "ncaa_soccer_w",
+        "ncaa_volleyball_w", "ncaa_volleyball_m", "pll"
+    )
+
+    fun sportGroupIdForLeague(leagueId: String): String =
+        leagueToSportGroupId[leagueId] ?: "football"
+
+    fun isNorthAmericanLeague(leagueId: String): Boolean =
+        northAmericanLeagueIds.contains(leagueId)
+
+    fun isLeagueHidden(
+        leagueId: String,
+        hiddenSports: Set<String>,
+        hiddenLeagues: Set<String>
+    ): Boolean {
+        if (hiddenLeagues.contains(leagueId)) return true
+        val sportId = sportGroupIdForLeague(leagueId)
+        return hiddenSports.contains(sportId)
+    }
 
     fun leaguesForCategory(category: SportCategory): List<LeagueDefinition> = when (category) {
         SportCategory.ALL -> leagues.filter { it.isFeaturedDefault }

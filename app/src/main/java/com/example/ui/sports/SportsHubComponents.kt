@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,10 +52,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.ChannelEntity
+import com.example.data.local.EventCardStyle
+import com.example.data.local.HomeTeamOrder
+import com.example.data.local.TeamColoursMode
 import com.example.data.sports.CompetitorInfo
 import com.example.data.sports.EventPhase
 import com.example.data.sports.LeagueDefinition
 import com.example.data.sports.SportEvent
+import com.example.data.sports.SportsCatalog
 import com.example.ui.theme.BroadcastNavy
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.BroadcastSurface
@@ -91,6 +97,43 @@ fun formatKickoffCountdown(startTimeMs: Long): String {
             if (m > 0) "In ${h}h ${m}m" else "In ${h}h"
         }
         else -> SimpleDateFormat("EEE h:mm a", Locale.US).format(Date(startTimeMs))
+    }
+}
+
+/**
+ * Resolves the first and second competitor according to IPTV Deck's Home team setting:
+ * - AUTO: Home team second in North American leagues (Away @ Home), first everywhere else (Home vs Away).
+ * - FIRST: Home team always first.
+ * - SECOND: Home team always second.
+ */
+fun orderedCompetitors(
+    event: SportEvent,
+    homeTeamOrder: HomeTeamOrder = HomeTeamOrder.AUTO
+): Pair<CompetitorInfo, CompetitorInfo> {
+    val homeFirst = when (homeTeamOrder) {
+        HomeTeamOrder.FIRST -> true
+        HomeTeamOrder.SECOND -> false
+        HomeTeamOrder.AUTO -> !SportsCatalog.isNorthAmericanLeague(event.leagueId)
+    }
+    return if (homeFirst) event.home to event.away else event.away to event.home
+}
+
+fun formatEventStatusLabel(
+    event: SportEvent,
+    scoreHidden: Boolean,
+    hideEventClock: Boolean
+): String {
+    val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
+    if (scoreHidden && hideEventClock) {
+        return when (event.phase) {
+            EventPhase.LIVE -> "Live"
+            EventPhase.UPCOMING, EventPhase.FINAL -> timeFmt.format(Date(event.startTimeMs))
+        }
+    }
+    return when (event.phase) {
+        EventPhase.LIVE -> event.statusDetail.ifBlank { "LIVE" }
+        EventPhase.UPCOMING -> formatKickoffCountdown(event.startTimeMs)
+        EventPhase.FINAL -> event.statusDetail.ifBlank { "FINAL" }
     }
 }
 
@@ -137,7 +180,10 @@ fun LiveScoreTickerBar(
     events: List<SportEvent>,
     hideScores: Boolean,
     onSelectEvent: (SportEvent) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hideEventClock: Boolean = false,
+    homeTeamOrder: HomeTeamOrder = HomeTeamOrder.AUTO,
+    revealedScoreIds: Set<String> = emptySet()
 ) {
     val tickerItems = remember(events) {
         val live = events.filter { it.phase == EventPhase.LIVE }
@@ -161,6 +207,10 @@ fun LiveScoreTickerBar(
         ) {
             items(tickerItems, key = { "ticker_${it.leagueId}_${it.id}" }) { ev ->
                 val isLive = ev.phase == EventPhase.LIVE
+                val effectiveHide = hideScores && ev.id !in revealedScoreIds
+                val (firstTeam, secondTeam) = orderedCompetitors(ev, homeTeamOrder)
+                val sep = if (firstTeam.isHome) "vs" else "@"
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (isLive) LiveCrimson.copy(alpha = 0.14f) else BroadcastSurface,
@@ -197,11 +247,11 @@ fun LiveScoreTickerBar(
                         )
                         val matchupText = when {
                             ev.phase == EventPhase.UPCOMING ->
-                                "${ev.away.abbreviation} @ ${ev.home.abbreviation}"
-                            hideScores ->
-                                "${ev.away.abbreviation} •• - •• ${ev.home.abbreviation}"
+                                "${firstTeam.abbreviation} $sep ${secondTeam.abbreviation}"
+                            effectiveHide ->
+                                "${firstTeam.abbreviation} •• - •• ${secondTeam.abbreviation}"
                             else ->
-                                "${ev.away.abbreviation} ${ev.away.score} - ${ev.home.score} ${ev.home.abbreviation}"
+                                "${firstTeam.abbreviation} ${firstTeam.score} - ${secondTeam.score} ${secondTeam.abbreviation}"
                         }
                         Text(
                             text = matchupText,
@@ -209,12 +259,13 @@ fun LiveScoreTickerBar(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        val statusStr = when {
+                            ev.phase == EventPhase.UPCOMING -> timeFmt.format(Date(ev.startTimeMs))
+                            effectiveHide && hideEventClock -> if (isLive) "Live" else timeFmt.format(Date(ev.startTimeMs))
+                            else -> ev.statusDetail
+                        }
                         Text(
-                            text = if (ev.phase == EventPhase.UPCOMING) {
-                                timeFmt.format(Date(ev.startTimeMs))
-                            } else {
-                                ev.statusDetail
-                            },
+                            text = statusStr,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isLive) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
@@ -244,12 +295,45 @@ fun SportsSpotlightHeroCard(
     onWatchNow: (ChannelEntity) -> Unit,
     onAddToMultiview: (ChannelEntity) -> Unit,
     onOpenMatchCentre: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hideEventClock: Boolean = false,
+    teamColoursMode: TeamColoursMode = TeamColoursMode.FULL,
+    homeTeamOrder: HomeTeamOrder = HomeTeamOrder.AUTO,
+    scoreRevealed: Boolean = false,
+    onRevealScore: (() -> Unit)? = null,
+    onWatchEventRequest: ((SportEvent) -> Unit)? = null
 ) {
-    val awayColor = remember(event.away.colorHex) { parseTeamColor(event.away.colorHex, Color(0xFF1D4ED8)) }
-    val homeColor = remember(event.home.colorHex) { parseTeamColor(event.home.colorHex, Color(0xFF0F766E)) }
+    val (leftTeam, rightTeam) = remember(event, homeTeamOrder) {
+        orderedCompetitors(event, homeTeamOrder)
+    }
+    val leftColor = remember(leftTeam.colorHex) { parseTeamColor(leftTeam.colorHex, Color(0xFF1D4ED8)) }
+    val rightColor = remember(rightTeam.colorHex) { parseTeamColor(rightTeam.colorHex, Color(0xFF0F766E)) }
     val primaryMatch = event.matchedStreams.firstOrNull()
     val isLive = event.phase == EventPhase.LIVE
+    val effectiveHide = hideScores && !scoreRevealed
+
+    val gradientColors = when (teamColoursMode) {
+        TeamColoursMode.OFF -> listOf(BroadcastNavy, BroadcastSurface, BroadcastNavy)
+        TeamColoursMode.SUBTLE -> listOf(
+            leftColor.copy(alpha = 0.16f),
+            BroadcastNavy.copy(alpha = 0.96f),
+            rightColor.copy(alpha = 0.16f)
+        )
+        TeamColoursMode.FULL -> listOf(
+            leftColor.copy(alpha = 0.42f),
+            BroadcastNavy.copy(alpha = 0.88f),
+            rightColor.copy(alpha = 0.42f)
+        )
+    }
+    val borderBrush = if (teamColoursMode == TeamColoursMode.OFF) {
+        Brush.horizontalGradient(
+            listOf(MaterialTheme.colorScheme.outlineVariant, MaterialTheme.colorScheme.outlineVariant)
+        )
+    } else {
+        Brush.horizontalGradient(
+            listOf(leftColor.copy(alpha = 0.8f), rightColor.copy(alpha = 0.8f))
+        )
+    }
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -258,9 +342,7 @@ fun SportsSpotlightHeroCard(
             .fillMaxWidth()
             .border(
                 width = 1.5.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(awayColor.copy(alpha = 0.75f), homeColor.copy(alpha = 0.75f))
-                ),
+                brush = borderBrush,
                 shape = RoundedCornerShape(20.dp)
             )
             .testTag("sports_spotlight_hero")
@@ -268,15 +350,7 @@ fun SportsSpotlightHeroCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            awayColor.copy(alpha = 0.28f),
-                            BroadcastNavy.copy(alpha = 0.94f),
-                            homeColor.copy(alpha = 0.28f)
-                        )
-                    )
-                )
+                .background(Brush.horizontalGradient(colors = gradientColors))
         ) {
             Column(
                 modifier = Modifier
@@ -344,16 +418,16 @@ fun SportsSpotlightHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Away Side
+                    // Left Side
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         TeamCrestAvatar(
-                            logoUrl = event.away.logoUrl,
-                            abbreviation = event.away.abbreviation,
-                            accentHex = event.away.colorHex,
+                            logoUrl = leftTeam.logoUrl,
+                            abbreviation = leftTeam.abbreviation,
+                            accentHex = if (teamColoursMode == TeamColoursMode.OFF) "" else leftTeam.colorHex,
                             modifier = Modifier.size(56.dp)
                         )
                         Column {
@@ -361,7 +435,7 @@ fun SportsSpotlightHeroCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                event.away.rank?.let { r ->
+                                leftTeam.rank?.let { r ->
                                     Text(
                                         text = "#$r",
                                         style = MaterialTheme.typography.labelSmall,
@@ -370,7 +444,7 @@ fun SportsSpotlightHeroCard(
                                     )
                                 }
                                 Text(
-                                    text = event.away.shortName,
+                                    text = leftTeam.shortName,
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Black,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -378,9 +452,9 @@ fun SportsSpotlightHeroCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (event.away.record.isNotBlank()) {
+                            if (leftTeam.record.isNotBlank()) {
                                 Text(
-                                    text = event.away.record,
+                                    text = leftTeam.record,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -395,8 +469,8 @@ fun SportsSpotlightHeroCard(
                     ) {
                         val centerScore = when {
                             event.phase == EventPhase.UPCOMING -> "VS"
-                            hideScores -> "••  -  ••"
-                            else -> "${event.away.score}  -  ${event.home.score}"
+                            effectiveHide -> "••  -  ••"
+                            else -> "${leftTeam.score}  -  ${rightTeam.score}"
                         }
                         Text(
                             text = centerScore,
@@ -409,11 +483,7 @@ fun SportsSpotlightHeroCard(
                             color = if (isLive) LiveCrimson.copy(alpha = 0.25f) else BroadcastSurface.copy(alpha = 0.85f)
                         ) {
                             Text(
-                                text = if (event.phase == EventPhase.UPCOMING) {
-                                    formatKickoffCountdown(event.startTimeMs)
-                                } else {
-                                    event.statusDetail
-                                },
+                                text = formatEventStatusLabel(event, effectiveHide, hideEventClock),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isLive) LiveCrimson else MaterialTheme.colorScheme.primary,
@@ -422,7 +492,7 @@ fun SportsSpotlightHeroCard(
                         }
                     }
 
-                    // Home Side
+                    // Right Side
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
@@ -433,7 +503,7 @@ fun SportsSpotlightHeroCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                event.home.rank?.let { r ->
+                                rightTeam.rank?.let { r ->
                                     Text(
                                         text = "#$r",
                                         style = MaterialTheme.typography.labelSmall,
@@ -442,7 +512,7 @@ fun SportsSpotlightHeroCard(
                                     )
                                 }
                                 Text(
-                                    text = event.home.shortName,
+                                    text = rightTeam.shortName,
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Black,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -450,9 +520,9 @@ fun SportsSpotlightHeroCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (event.home.record.isNotBlank()) {
+                            if (rightTeam.record.isNotBlank()) {
                                 Text(
-                                    text = event.home.record,
+                                    text = rightTeam.record,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -460,9 +530,9 @@ fun SportsSpotlightHeroCard(
                         }
                         Spacer(Modifier.width(12.dp))
                         TeamCrestAvatar(
-                            logoUrl = event.home.logoUrl,
-                            abbreviation = event.home.abbreviation,
-                            accentHex = event.home.colorHex,
+                            logoUrl = rightTeam.logoUrl,
+                            abbreviation = rightTeam.abbreviation,
+                            accentHex = if (teamColoursMode == TeamColoursMode.OFF) "" else rightTeam.colorHex,
                             modifier = Modifier.size(56.dp)
                         )
                     }
@@ -476,7 +546,13 @@ fun SportsSpotlightHeroCard(
                 ) {
                     if (primaryMatch != null) {
                         Button(
-                            onClick = { onWatchNow(primaryMatch.channel) },
+                            onClick = {
+                                if (onWatchEventRequest != null) {
+                                    onWatchEventRequest(event)
+                                } else {
+                                    onWatchNow(primaryMatch.channel)
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = StadiumEmerald),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -486,8 +562,13 @@ fun SportsSpotlightHeroCard(
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
+                            val btnLabel = if (event.matchedStreams.size > 1) {
+                                "Watch (${event.matchedStreams.size} ch)"
+                            } else {
+                                "Watch on ${primaryMatch.channel.name}"
+                            }
                             Text(
-                                text = "Watch on ${primaryMatch.channel.name}",
+                                text = btnLabel,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -515,6 +596,20 @@ fun SportsSpotlightHeroCard(
                         }
                     }
 
+                    if (effectiveHide && event.phase != EventPhase.UPCOMING && onRevealScore != null) {
+                        OutlinedButton(
+                            onClick = onRevealScore,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("spotlight_show_score_btn")
+                        ) {
+                            Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Show score")
+                        }
+                    }
+
                     Spacer(Modifier.weight(1f))
 
                     OutlinedButton(
@@ -535,7 +630,7 @@ fun SportsSpotlightHeroCard(
 }
 
 /**
- * Clean League Group Section Header with Follow League toggle and Standings quick jump.
+ * Clean League Group Section Header with Follow League toggle, Standings, Conferences, and Hide League.
  */
 @Composable
 fun LeagueSectionHeader(
@@ -548,6 +643,7 @@ fun LeagueSectionHeader(
     onToggleFollow: () -> Unit,
     onOpenStandings: () -> Unit,
     onOpenConferences: (() -> Unit)? = null,
+    onHideLeague: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -683,26 +779,88 @@ fun LeagueSectionHeader(
                         )
                     }
                 }
+
+                if (onHideLeague != null && !isFollowed) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BroadcastSurface,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .tvRemoteFocusable(
+                                shape = RoundedCornerShape(8.dp),
+                                onClick = onHideLeague
+                            )
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VisibilityOff,
+                                contentDescription = "Hide $leagueName from Events",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * IPTV Deck Broadcast Match Card: ONE clean TV-remote-focusable card styled subtly in both teams'
- * real colors, showing live status/countdown, crests, records, scores, and matched playlist channel!
+ * IPTV Deck Broadcast Match Card:
+ * Supports both Classic (compact two-row scoreboard) and Big (dual-team colored crests card) styles,
+ * Team colours (Off / Subtle / Full), Home team order (Auto / First / Second),
+ * Hide scores + Hide event clock + per-event Show score reveal!
  */
 @Composable
 fun BroadcastMatchCard(
     event: SportEvent,
     hideScores: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hideEventClock: Boolean = false,
+    teamColoursMode: TeamColoursMode = TeamColoursMode.FULL,
+    homeTeamOrder: HomeTeamOrder = HomeTeamOrder.AUTO,
+    cardStyle: EventCardStyle = EventCardStyle.CLASSIC,
+    scoreRevealed: Boolean = false,
+    onRevealScore: (() -> Unit)? = null
 ) {
-    val awayColor = remember(event.away.colorHex) { parseTeamColor(event.away.colorHex, Color(0xFF3B82F6)) }
-    val homeColor = remember(event.home.colorHex) { parseTeamColor(event.home.colorHex, Color(0xFF10B981)) }
+    val (firstTeam, secondTeam) = remember(event, homeTeamOrder) {
+        orderedCompetitors(event, homeTeamOrder)
+    }
+    val firstColor = remember(firstTeam.colorHex) { parseTeamColor(firstTeam.colorHex, Color(0xFF3B82F6)) }
+    val secondColor = remember(secondTeam.colorHex) { parseTeamColor(secondTeam.colorHex, Color(0xFF10B981)) }
     val primaryMatch = event.matchedStreams.firstOrNull()
     val isLive = event.phase == EventPhase.LIVE
+    val effectiveHide = hideScores && !scoreRevealed
+    val statusText = remember(event, effectiveHide, hideEventClock) {
+        formatEventStatusLabel(event, effectiveHide, hideEventClock)
+    }
+
+    val cardBgModifier = when (teamColoursMode) {
+        TeamColoursMode.OFF -> Modifier.background(BroadcastSurface)
+        TeamColoursMode.SUBTLE -> Modifier.background(
+            Brush.horizontalGradient(
+                listOf(
+                    firstColor.copy(alpha = 0.09f),
+                    BroadcastSurface,
+                    secondColor.copy(alpha = 0.09f)
+                )
+            )
+        )
+        TeamColoursMode.FULL -> Modifier.background(
+            Brush.horizontalGradient(
+                listOf(
+                    firstColor.copy(alpha = if (cardStyle == EventCardStyle.BIG) 0.42f else 0.24f),
+                    BroadcastNavy.copy(alpha = 0.90f),
+                    secondColor.copy(alpha = if (cardStyle == EventCardStyle.BIG) 0.42f else 0.24f)
+                )
+            )
+        )
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -712,8 +870,9 @@ fun BroadcastMatchCard(
             .border(
                 width = if (isLive) 1.5.dp else 1.dp,
                 color = when {
-                    isLive -> LiveCrimson.copy(alpha = 0.6f)
+                    isLive -> LiveCrimson.copy(alpha = 0.65f)
                     event.isFollowed -> TrophyAmber.copy(alpha = 0.55f)
+                    teamColoursMode == TeamColoursMode.FULL -> firstColor.copy(alpha = 0.4f)
                     else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                 },
                 shape = RoundedCornerShape(16.dp)
@@ -724,18 +883,23 @@ fun BroadcastMatchCard(
             )
             .testTag("sport_event_card_${event.id}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Top subtle dual-team color strip
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(awayColor, homeColor)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(cardBgModifier)
+        ) {
+            if (teamColoursMode != TeamColoursMode.OFF) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (cardStyle == EventCardStyle.BIG) 4.dp else 3.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(firstColor, secondColor)
+                            )
                         )
-                    )
-            )
+                )
+            }
 
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -798,7 +962,7 @@ fun BroadcastMatchCard(
                                             .background(LiveCrimson)
                                     )
                                     Text(
-                                        text = event.statusDetail,
+                                        text = statusText,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = LiveCrimson,
@@ -819,7 +983,7 @@ fun BroadcastMatchCard(
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = formatKickoffCountdown(event.startTimeMs),
+                                    text = statusText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -829,7 +993,7 @@ fun BroadcastMatchCard(
                         }
                         EventPhase.FINAL -> {
                             Text(
-                                text = event.statusDetail.ifBlank { "FINAL" },
+                                text = statusText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -838,23 +1002,35 @@ fun BroadcastMatchCard(
                     }
                 }
 
-                // Competitor Rows
-                CompactTeamScoreRow(
-                    competitor = event.away,
-                    phase = event.phase,
-                    hideScores = hideScores
-                )
-                CompactTeamScoreRow(
-                    competitor = event.home,
-                    phase = event.phase,
-                    hideScores = hideScores
-                )
+                // Body: Classic Two-Row OR IPTV Deck Big Dual-Crest Layout
+                if (cardStyle == EventCardStyle.BIG) {
+                    BigDualTeamScoreboard(
+                        left = firstTeam,
+                        right = secondTeam,
+                        phase = event.phase,
+                        hideScores = effectiveHide,
+                        showTeamColorTint = teamColoursMode != TeamColoursMode.OFF
+                    )
+                } else {
+                    CompactTeamScoreRow(
+                        competitor = firstTeam,
+                        phase = event.phase,
+                        hideScores = effectiveHide,
+                        showTeamColorTint = teamColoursMode != TeamColoursMode.OFF
+                    )
+                    CompactTeamScoreRow(
+                        competitor = secondTeam,
+                        phase = event.phase,
+                        hideScores = effectiveHide,
+                        showTeamColorTint = teamColoursMode != TeamColoursMode.OFF
+                    )
+                }
 
-                // Footer: Playlist Channel Match Pill or Official TV Networks
+                // Footer: Playlist Channel Match Pill or Official TV Networks + Hidden Score Hint
                 if (primaryMatch != null) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = StadiumEmerald.copy(alpha = 0.14f),
+                        color = StadiumEmerald.copy(alpha = 0.16f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, StadiumEmerald.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
@@ -914,10 +1090,14 @@ fun BroadcastMatchCard(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "Centre ›",
+                                text = if (effectiveHide && event.phase != EventPhase.UPCOMING && onRevealScore != null) {
+                                    "Show score ›"
+                                } else {
+                                    "Centre ›"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (effectiveHide && event.phase != EventPhase.UPCOMING) TrophyAmber else MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -928,10 +1108,112 @@ fun BroadcastMatchCard(
 }
 
 @Composable
+private fun BigDualTeamScoreboard(
+    left: CompetitorInfo,
+    right: CompetitorInfo,
+    phase: EventPhase,
+    hideScores: Boolean,
+    showTeamColorTint: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Left Team Column
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            TeamCrestAvatar(
+                logoUrl = left.logoUrl,
+                abbreviation = left.abbreviation,
+                accentHex = if (showTeamColorTint) left.colorHex else "",
+                modifier = Modifier.size(48.dp)
+            )
+            Text(
+                text = left.shortName,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            if (left.record.isNotBlank()) {
+                Text(
+                    text = left.record,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Center Score / VS
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        ) {
+            val scoreDisplay = when {
+                phase == EventPhase.UPCOMING -> "VS"
+                hideScores -> "•• - ••"
+                else -> "${left.score} - ${right.score}"
+            }
+            Text(
+                text = scoreDisplay,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Black,
+                color = when {
+                    hideScores && phase != EventPhase.UPCOMING -> TrophyAmber
+                    phase == EventPhase.LIVE -> Color.White
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
+
+        // Right Team Column
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            TeamCrestAvatar(
+                logoUrl = right.logoUrl,
+                abbreviation = right.abbreviation,
+                accentHex = if (showTeamColorTint) right.colorHex else "",
+                modifier = Modifier.size(48.dp)
+            )
+            Text(
+                text = right.shortName,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            if (right.record.isNotBlank()) {
+                Text(
+                    text = right.record,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CompactTeamScoreRow(
     competitor: CompetitorInfo,
     phase: EventPhase,
-    hideScores: Boolean
+    hideScores: Boolean,
+    showTeamColorTint: Boolean = true
 ) {
     val isLoser = phase == EventPhase.FINAL && !competitor.isWinner && competitor.score.isNotBlank()
     Row(
@@ -942,7 +1224,7 @@ private fun CompactTeamScoreRow(
         TeamCrestAvatar(
             logoUrl = competitor.logoUrl,
             abbreviation = competitor.abbreviation,
-            accentHex = competitor.colorHex,
+            accentHex = if (showTeamColorTint) competitor.colorHex else "",
             modifier = Modifier.size(30.dp)
         )
         Column(modifier = Modifier.weight(1f)) {

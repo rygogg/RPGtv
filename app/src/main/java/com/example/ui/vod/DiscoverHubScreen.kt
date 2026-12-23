@@ -35,13 +35,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AppSettings
+import com.example.data.local.ChannelEntity
+import com.example.data.local.EventCardStyle
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.VodCategoryCount
 import com.example.data.local.VodMovieEntity
 import com.example.data.local.VodSeriesEntity
+import com.example.data.sports.EventPhase
+import com.example.data.sports.SportEvent
 import com.example.data.vod.ExternalCatalogItem
 import com.example.data.vod.ExternalCatalogShelf
 import com.example.data.vod.StreamingServiceCatalog
+import com.example.ui.sports.BroadcastMatchCard
+import com.example.ui.sports.SportsSpotlightHeroCard
 import com.example.ui.theme.BroadcastObsidian
 import com.example.ui.theme.BroadcastSurface
 import com.example.ui.theme.tvFocusRing
@@ -82,6 +89,12 @@ fun DiscoverHubScreen(
     onSyncAllPlaylists: () -> Unit,
     onOpenPlaylists: () -> Unit,
     sharperAppBackground: Boolean = true,
+    sportsEvents: List<SportEvent> = emptyList(),
+    settings: AppSettings = AppSettings(),
+    onOpenMatchCentre: (SportEvent) -> Unit = {},
+    onWatchSportsChannel: (ChannelEntity, String, SportEvent) -> Unit = { _, _, _ -> },
+    onAddSportsToMultiview: (ChannelEntity) -> Unit = {},
+    onOpenSportsHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val hasUserPlaylists = remember(playlists) {
@@ -94,6 +107,14 @@ fun DiscoverHubScreen(
     val heroSeries = remember(recentSeries) {
         recentSeries.firstOrNull { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
             ?: recentSeries.firstOrNull()
+    }
+    val homeSportsEvents = remember(sportsEvents, settings.myChannelsOnly) {
+        if (settings.myChannelsOnly) sportsEvents.filter { it.matchedStreams.isNotEmpty() } else sportsEvents
+    }
+    val pinnedLiveSport = remember(homeSportsEvents) {
+        homeSportsEvents.firstOrNull { it.isFollowed && it.phase == EventPhase.LIVE }
+            ?: homeSportsEvents.firstOrNull { it.phase == EventPhase.LIVE && it.matchedStreams.isNotEmpty() }
+            ?: homeSportsEvents.firstOrNull { it.phase == EventPhase.LIVE }
     }
 
     LazyColumn(
@@ -138,6 +159,53 @@ fun DiscoverHubScreen(
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(if (isPlaylistBusy) "Syncing..." else "Sync VOD")
+                    }
+                }
+            }
+        }
+
+        // IPTV Deck: Pinned Live Event on Home (configured under Appearance → Home Screen Sports)
+        if (settings.showSportsOnHome && settings.pinLiveEventOnHome && pinnedLiveSport != null) {
+            item(key = "home_pinned_sport_${pinnedLiveSport.id}") {
+                SportsSpotlightHeroCard(
+                    event = pinnedLiveSport,
+                    hideScores = settings.hideScores,
+                    hideEventClock = settings.hideEventClock,
+                    teamColoursMode = settings.teamColoursMode,
+                    homeTeamOrder = settings.homeTeamOrder,
+                    onWatchNow = { ch -> onWatchSportsChannel(ch, pinnedLiveSport.shortName, pinnedLiveSport) },
+                    onAddToMultiview = onAddSportsToMultiview,
+                    onOpenMatchCentre = { onOpenMatchCentre(pinnedLiveSport) }
+                )
+            }
+        }
+
+        // IPTV Deck: Sports Row on Home
+        if (settings.showSportsOnHome && homeSportsEvents.isNotEmpty()) {
+            val homeCardWidth = if (settings.eventCardStyle == EventCardStyle.BIG) 326.dp else 296.dp
+            item(key = "home_sports_row") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeaderRow(
+                        title = "Sports on Home",
+                        actionLabel = "Sports Hub",
+                        onAction = onOpenSportsHub
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.testTag("discover_sports_on_home_row")
+                    ) {
+                        items(homeSportsEvents.take(16), key = { "home_ev_${it.id}" }) { ev ->
+                            BroadcastMatchCard(
+                                event = ev,
+                                hideScores = settings.hideScores,
+                                hideEventClock = settings.hideEventClock,
+                                teamColoursMode = settings.teamColoursMode,
+                                homeTeamOrder = settings.homeTeamOrder,
+                                cardStyle = settings.eventCardStyle,
+                                onClick = { onOpenMatchCentre(ev) },
+                                modifier = Modifier.width(homeCardWidth)
+                            )
+                        }
                     }
                 }
             }

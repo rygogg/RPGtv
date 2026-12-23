@@ -3,12 +3,19 @@ package com.example.data.sports
 import com.example.data.local.ChannelEntity
 
 enum class SportsHubTab(val id: String, val label: String) {
-    FIXTURES("fixtures", "Fixtures"),
+    FOR_YOU("for_you", "For you"),
+    EVENTS("events", "Events"),
     LIVE("live", "Live Now"),
     COLLEGE("college", "College"),
     CHANNELS("channels", "Sports Channels"),
     STANDINGS("standings", "Standings"),
     FOLLOWING("following", "Following")
+}
+
+enum class LiveAlertKind {
+    GOAL_OR_SCORE,
+    FINAL_RESULT,
+    START_REMINDER
 }
 
 enum class EventPhase {
@@ -138,6 +145,7 @@ data class LiveScoreAlert(
     val leagueShortName: String,
     val summaryText: String,
     val statusDetail: String,
+    val kind: LiveAlertKind = LiveAlertKind.GOAL_OR_SCORE,
     val timestampMs: Long = System.currentTimeMillis()
 )
 

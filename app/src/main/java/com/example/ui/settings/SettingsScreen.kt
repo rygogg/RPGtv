@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppSettings
 import com.example.data.local.EpgSourceEntity
 import com.example.data.local.FollowedSportsItemEntity
+import com.example.data.local.GroupCount
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.ScheduledRecordingEntity
 import com.example.data.updater.AppUpdateInfo
@@ -66,6 +68,7 @@ fun SettingsScreen(
     settings: AppSettings,
     playlists: List<PlaylistEntity>,
     epgSources: List<EpgSourceEntity>,
+    groupCounts: List<GroupCount>,
     totalChannels: Int,
     totalMovies: Int,
     totalSeries: Int,
@@ -77,10 +80,20 @@ fun SettingsScreen(
     updateInstallState: UpdateInstallState,
     isCheckingUpdates: Boolean,
     callbacks: SettingsCallbacks,
+    initialSection: TiviSettingsSection? = null,
+    onConsumedInitialSection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedSectionName by rememberSaveable { mutableStateOf(TiviSettingsSection.GENERAL.name) }
-    var compactInDetail by rememberSaveable { mutableStateOf(false) }
+    var selectedSectionName by rememberSaveable { mutableStateOf(initialSection?.name ?: TiviSettingsSection.GENERAL.name) }
+    var compactInDetail by rememberSaveable { mutableStateOf(initialSection != null) }
+
+    LaunchedEffect(initialSection) {
+        if (initialSection != null) {
+            selectedSectionName = initialSection.name
+            compactInDetail = true
+            onConsumedInitialSection()
+        }
+    }
 
     val activeSection = runCatching { TiviSettingsSection.valueOf(selectedSectionName) }
         .getOrDefault(TiviSettingsSection.GENERAL)
@@ -143,6 +156,7 @@ fun SettingsScreen(
                     settings = settings,
                     playlists = playlists,
                     epgSources = epgSources,
+                    groupCounts = groupCounts,
                     totalChannels = totalChannels,
                     totalMovies = totalMovies,
                     totalSeries = totalSeries,
@@ -154,6 +168,7 @@ fun SettingsScreen(
                     updateInstallState = updateInstallState,
                     isCheckingUpdates = isCheckingUpdates,
                     callbacks = callbacks,
+                    onNavigateToSection = { target -> selectedSectionName = target.name },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -208,6 +223,7 @@ fun SettingsScreen(
                     settings = settings,
                     playlists = playlists,
                     epgSources = epgSources,
+                    groupCounts = groupCounts,
                     totalChannels = totalChannels,
                     totalMovies = totalMovies,
                     totalSeries = totalSeries,
@@ -219,6 +235,10 @@ fun SettingsScreen(
                     updateInstallState = updateInstallState,
                     isCheckingUpdates = isCheckingUpdates,
                     callbacks = callbacks,
+                    onNavigateToSection = { target ->
+                        selectedSectionName = target.name
+                        compactInDetail = true
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -297,6 +317,7 @@ private fun SettingsSectionDetailPane(
     settings: AppSettings,
     playlists: List<PlaylistEntity>,
     epgSources: List<EpgSourceEntity>,
+    groupCounts: List<GroupCount>,
     totalChannels: Int,
     totalMovies: Int,
     totalSeries: Int,
@@ -308,6 +329,7 @@ private fun SettingsSectionDetailPane(
     updateInstallState: UpdateInstallState,
     isCheckingUpdates: Boolean,
     callbacks: SettingsCallbacks,
+    onNavigateToSection: (TiviSettingsSection) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -366,6 +388,12 @@ private fun SettingsSectionDetailPane(
                     TiviSettingsSection.GENERAL -> GeneralSettingsPane(settings, callbacks)
                     TiviSettingsSection.PLAYLISTS -> PlaylistsSettingsPane(settings, playlists, isPlaylistBusy, callbacks)
                     TiviSettingsSection.EPG -> EpgSettingsPane(settings, playlists, epgSources, epgProgramCount, isPlaylistBusy, callbacks)
+                    TiviSettingsSection.SPORTS -> SportsSettingsPane(
+                        settings = settings,
+                        groupCounts = groupCounts,
+                        callbacks = callbacks,
+                        onNavigateToAppearance = { onNavigateToSection(TiviSettingsSection.APPEARANCE) }
+                    )
                     TiviSettingsSection.APPEARANCE -> AppearanceSettingsPane(settings, callbacks)
                     TiviSettingsSection.PLAYBACK -> PlaybackSettingsPane(settings, callbacks)
                     TiviSettingsSection.REMOTE_CONTROL -> RemoteControlSettingsPane(settings, callbacks)
